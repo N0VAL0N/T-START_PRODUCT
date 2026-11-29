@@ -21,16 +21,42 @@
 
 | Файл | Что делает |
 |------|------------|
-| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/invest/*`, `/api/deposit*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
+| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade*`, `/api/deposit*`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/invest/*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
 | `config.mjs` | Загрузка `.env` и переменных окружения (ключи, лимиты, порт, флаги). |
 | `tls.mjs` | Настройка HTTPS и сертификатов (Минцифры), если заданы. |
-| `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata`. |
-| `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель. |
-| `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `QUEUED` → исполнение. Обрабатывает подтверждение/постановку в очередь. |
-| `validators.mjs` | Валидация входных данных (тикеры, лоты, суммы). |
-| `deposit.mjs` | Пополнение песочницы: учёт дневного лимита на пользователя (по умолчанию 5000 ₽/день). |
+| `auth.mjs` | Регистрация/вход/выход и сессия в httpOnly-cookie (HMAC-JWT на `JWT_SECRET`). Без `JWT_SECRET` аккаунты выключены (fail-closed). |
+| `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки, пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
+| `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`). Её же покрывают тесты. |
+| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы, `withTransaction`. Нет `DATABASE_URL` — аккаунты отключаются, остальное работает. |
+| `errors.mjs` | Единый формат ошибок: `apiError` (`code` → HTTP-статус) и `toHttpError` (детали 5xx наружу не уходят). |
+| `ratelimit.mjs` | Лимитеры по ключу (IP/пользователь): AI-чат и денежные ручки. |
+| `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку. |
+| `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель, свечи. |
+| `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `QUEUED` → исполнение. Заявка принадлежит владельцу (`ownerKey`), чужие id отклоняются. Пока в памяти процесса (MVP). |
+| `validators.mjs` | Валидация входных данных (тикеры, лоты, направления). |
+| `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
-| `utils.mjs` | Вспомогательные функции (чтение JSON-тела, `httpsJson`, ответы). |
+| `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
+| `tests/` | `node --test` тесты экономики (`npm test`): `state`, `trade`, `portfolio`. БД и сеть не нужны. |
+
+### Экономика: что считается только на сервере
+
+Баланс, портфель, сделки, наряды, `realizedPnl`, `investedTotal` и `sandboxAccountId`
+живут в `user_state` (JSONB) и меняются только сервером. Клиент их **отображает** и
+зеркалит ответ (`applyEconomy`), но присылать свои значения не может.
+
+| Эндпоинт | Что делает |
+|---|---|
+| `POST /api/auth/register` / `login` / `logout` | сессия в httpOnly-cookie; пароль — не в открытом виде (хэш) |
+| `GET /api/me` | текущий профиль: `state` + `economy` (портфель всегда нормализован) |
+| `PUT /api/state` | только «косметика» (цель, главы, настройки); экономическое поле → `403 FORBIDDEN_FIELD` |
+| `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL` |
+| `POST /api/deposit` | виртуальные рубли в рамках дневного лимита; лимит считается по таблице `deposits` |
+| `GET /api/deposit/limit` | `{ limit, used, remaining, byDb }` |
+
+Модель портфеля: **одна строка на тикер** `{ ticker, name, price = средняя цена покупки, qty }`.
+Старые записи без `qty` считаются одной штукой — и на сервере (`state.mjs`), и на клиенте
+(`src/utils/portfolio.js`).
 
 ---
 
@@ -83,9 +109,11 @@
 | `data/story.json` | Текст глав/вопросов истории. |
 | `data/chatCards.js` | `SUGGEST_TICKERS`, `CHOICE_PHRASES`, `toStockCard()` — маппинг котировки в карточку чата. |
 | `data/outfits.js` | Наряды маскота и правила разблокировки (`resolveOutfit`, `computeUnlocked`, `unlockLabel`). |
-| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, котировки-кэш. Действия: `executeTrade` (уменьшает баланс, увеличивает портфель), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
+| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, котировки-кэш. Действия: `applyEconomy` (зеркалит экономику из ответа сервера), `executeTrade` (локальный фолбэк, когда аккаунты/БД выключены), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
-| `services/invest.js` | Клиент песочницы через бэкенд: `openSandboxAccount`, `tradeByTicker`, `fetchQuotes`, `fetchShares`, `fetchDepositLimit`, `requestDeposit`. |
+| `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares`, `deposit`, `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'` (сессия в httpOnly-cookie). |
+| `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте), `fetchQuotes`, `fetchShares`, `fetchDepositLimit`, `requestDeposit`. |
+| `utils/portfolio.js` | Единственное место, где считается «сколько у меня бумаг»: `holdingQty`, `aggregateHoldings` (сливает дубли, средняя цена), `portfolioInvested`. Старые строки без `qty` = 1 шт. |
 | `utils/format.js` | Форматтеры: `fmtPrice`, `fmtChange(1)`, `formatCardNumber`, `formatExpiry`, `luhnValid`. |
 | `utils/readiness.js` | `computeReadiness` — готовность к реальному профилю (по достижениям/главам). |
 
@@ -100,5 +128,27 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 
 Переменные окружения (сервер): `DEEPSEEK_API_KEY`, `TINVEST_TOKEN`,
 `SANDBOX_DEPOSIT_DAILY_LIMIT`, `PORT` и др. — см. `server/config.mjs`.
+
+Аккаунты и серверная экономика включаются двумя переменными:
+
+| Переменная | Зачем |
+|---|---|
+| `DATABASE_URL` | Postgres (Vercel Postgres/Neon; подойдут и `POSTGRES_URL`/`DATABASE_URL_UNPOOLED`). Схема создаётся лениво при первом запросе. Без неё работает только локальный режим без аккаунтов. |
+| `JWT_SECRET` | Подпись сессионной cookie. Без него `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade` отвечают `503 ACCOUNTS_DISABLED` (fail-closed). |
+| `REAL_ACCESS_KEY` | Ключ-пароль для перехода в REAL-режим; пусто — режим недоступен. |
+
+## Тесты
+```bash
+npm test        # node --test: экономика (state/trade/portfolio), БД и сеть не нужны
+npm run lint    # eslint, 0 ошибок
+npm run build   # прод-сборка фронта
+```
+
+`server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
+покупки, `investedTotal`/`realizedPnl`, продажа больше остатка, лимит строк портфеля,
+`403 FORBIDDEN_FIELD` для экономических полей и совпадение подсчёта количества
+на клиенте и сервере.
+
+План работ и известные дефекты — [`docs/plan-next.md`](docs/plan-next.md).
 
  
