@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil  } from 'lucide-react';
 import Mascot from '../components/Mascot';
 import { useQuotes } from '../hooks/useQuotes';
@@ -7,6 +8,7 @@ import GoalModal from '../components/GoalModal';
 import { useUserStore } from '../store/userStore';
 
 export default function Dashboard({ userData, onOpenChat, trackEvent }) {
+  const navigate = useNavigate();
   const [depositOpen, setDepositOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const setBalance = useUserStore((s) => s.setBalance);
@@ -72,8 +74,8 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
               <p className="text-sm text-gray-500 dark:text-gray-400">Свободные средства</p>
               <p className="text-3xl font-bold mt-1 text-gray-900 dark:text-white">{userData.balance} ₽</p>
             </div>
-            <div className="text-right">
-              <p className="text-sm text-gray-500 dark:text-gray-400">Общий портфель</p>
+            <div className="text-right cursor-pointer group" onClick={() => { trackEvent?.('Открыт портфель'); navigate('/portfolio'); }} title="Открыть портфель">
+              <p className="text-sm text-gray-500 dark:text-gray-400 group-hover:text-yellow-500 transition-colors">Общий портфель →</p>
               <p className="text-3xl font-bold text-yellow-500 mt-1">{portfolioValue} ₽</p>
               <p className={`text-xs font-medium flex items-center justify-end gap-1 ${portfolioReturn >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                 {portfolioReturn >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}

@@ -69,7 +69,19 @@ async function handler(req, res) {
 
   try {
     if (path === '/api/health') {
-      return send(res, 200, { ok: true, ai: !!config.AI_KEY, invest: !!config.INVEST_TOKEN, accounts: accounts.enabled });
+      return send(res, 200, { ok: true, ai: !!config.AI_KEY, invest: !!config.INVEST_TOKEN, accounts: accounts.enabled, realEnabled: !!config.REAL_ACCESS_KEY });
+    }
+
+    // Проверка ключа для перехода в REAL-режим (реальный портфель).
+    if (path === '/api/account/mode' && req.method === 'POST') {
+      const body = await readBody(req);
+      const mode = body?.mode;
+      if (mode === 'sandbox') return send(res, 200, { ok: true, mode: 'sandbox' });
+      if (mode !== 'real') return send(res, 400, { ok: false, error: 'BAD_MODE' });
+      if (!config.REAL_ACCESS_KEY) return send(res, 200, { ok: false, error: 'REAL_DISABLED', message: 'REAL-режим не настроен.' });
+      const provided = typeof body?.key === 'string' ? body.key.trim() : '';
+      if (provided && provided === config.REAL_ACCESS_KEY) return send(res, 200, { ok: true, mode: 'real' });
+      return send(res, 200, { ok: false, error: 'BAD_KEY', message: 'Неверный ключ доступа.' });
     }
 
     // ---------- Аккаунты ----------

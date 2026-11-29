@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, LogOut, FlaskConical, Activity, Coins, CreditCard, ShieldCheck } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LogOut, FlaskConical, Activity, CreditCard, ShieldCheck } from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
+import AccountModeModal from '../components/AccountModeModal';
 import CardForm from '../components/CardForm';
 import { useUserStore } from '../store/userStore';
 import { logout as apiLogout } from '../api/auth';
@@ -10,16 +11,10 @@ export default function SettingsPage({ userData }) {
   const navigate = useNavigate();
   const [modalType, setModalType] = useState(null);
 
-  const setBalance = useUserStore((s) => s.setBalance);
   const resetStoreAccount = useUserStore((s) => s.resetAccount);
   const setAccountMode = useUserStore((s) => s.setAccountMode);
 
   const isReal = userData.accountMode === 'real';
-
-  // Пополнение баланса без перезагрузки страницы (через стор).
-  const addBalance = (amount) => {
-    setBalance((Number(userData.balance) || 0) + amount);
-  };
 
   // Выход: закрываем серверную сессию (cookie), чистим локальный кэш и
   // возвращаемся к экрану входа. Перезагрузка нужна, чтобы App перечитал /api/me.
@@ -68,13 +63,13 @@ export default function SettingsPage({ userData }) {
         </div>
 
         <div>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-2">ПЕСОЧНИЦА (SANDBOX)</p>
-          <div onClick={() => setModalType('sandbox')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
+          <p className="text-xs font-bold text-gray-500 mb-2 px-2">РЕЖИМ СЧЁТА</p>
+          <div onClick={() => setModalType('mode')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
             <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-              <FlaskConical size={20} />
+              <FlaskConical size={20} className={isReal ? 'text-green-500' : 'text-yellow-500'} />
               <div>
-                <p className="font-medium text-sm">Демо-счёт</p>
-                <p className="text-xs text-gray-500">Управление виртуальными средствами</p>
+                <p className="font-medium text-sm">{isReal ? 'Реальный счёт' : 'Демо-счёт (Sandbox)'}</p>
+                <p className="text-xs text-gray-500">Переключить режим (демо / реальный)</p>
               </div>
             </div>
             <ChevronRight size={20} className="text-gray-400" />
@@ -100,6 +95,15 @@ export default function SettingsPage({ userData }) {
         </button>
       </div>
 
+      {modalType === 'mode' && (
+        <AccountModeModal
+          open={modalType === 'mode'}
+          currentMode={userData.accountMode || 'sandbox'}
+          onChange={(mode, mask) => setAccountMode(mode, mask)}
+          onClose={() => setModalType(null)}
+        />
+      )}
+
       {modalType === 'account' && (
         <SettingsModal title={isReal ? 'Реальный счёт подключён' : 'Подключение реального счёта'} onClose={() => setModalType(null)}>
           {isReal ? (
@@ -123,20 +127,6 @@ export default function SettingsPage({ userData }) {
         </SettingsModal>
       )}
 
-      {modalType === 'sandbox' && (
-        <SettingsModal title="Песочница" onClose={() => setModalType(null)}>
-          <div className="text-center mb-6">
-            <p className="text-sm text-gray-500 mb-2">Текущий баланс:</p>
-            <p className="text-4xl font-bold text-yellow-500">{userData.balance} ₽</p>
-          </div>
-          <button onClick={() => {
-            addBalance(1000);
-            setModalType(null);
-          }} className="w-full flex items-center justify-center gap-2 bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors">
-            <Coins size={20} /> Получить 1000 ₽
-          </button>
-        </SettingsModal>
-      )}
 
       {modalType === 'analytics' && (
         <SettingsModal title="Аналитика действий" onClose={() => setModalType(null)}>

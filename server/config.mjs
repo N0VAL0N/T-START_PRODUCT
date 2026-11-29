@@ -33,8 +33,11 @@ export function createConfig(root) {
     // --- Аккаунты/БД (Vercel Postgres / Neon) ---
     // Приоритет: DATABASE_URL, иначе Neon-набор POSTGRES_* (Vercel сам их подставляет).
     DATABASE_URL: ENV.DATABASE_URL || ENV.POSTGRES_URL || ENV.DATABASE_URL_UNPOOLED || null,
-    // Секрет для подписи сессионных JWT. Нет секрета — аккаунты выключены (fail-closed).
+        // Секрет для подписи сессионных JWT. Нет секрета — аккаунты выключены (fail-closed).
     JWT_SECRET: ENV.JWT_SECRET || null,
+    // Ключ-пароль для перехода в REAL-режим (реальный портфель). Задаётся в ENV (Vercel).
+    // Пусто — REAL-режим недоступен.
+    REAL_ACCESS_KEY: ENV.REAL_ACCESS_KEY || null,
     ENV,
   };
 }

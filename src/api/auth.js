@@ -27,3 +27,6 @@ export const login = (username, password) => call('/auth/login', { method: 'POST
 export const logout = () => call('/auth/logout', { method: 'POST' });
 export const getMe = () => call('/me');
 export const putState = (patch) => call('/state', { method: 'PUT', body: patch });
+
+// Смена режима счёта: sandbox (демо) или real (по ключу доступа из ENV).
+export const requestAccountMode = (mode, key) => call('/account/mode', { method: 'POST', body: { mode, key } });

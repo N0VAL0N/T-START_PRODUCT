@@ -1,22 +1,34 @@
 import { NavLink } from 'react-router-dom';
 
-import { Home, BarChart2, User, Settings, Sun, Moon, BookOpen, Shirt, Trophy } from 'lucide-react';
+import { Home, BarChart2, User, Settings, Sun, Moon, BookOpen, Shirt, Trophy, Briefcase } from 'lucide-react';
 
 export default function Layout({ children, isDark, setIsDark }) {
-  const navItems = [
+  // ПК-навигация (как было) + Портфель.
+  const desktopItems = [
     { path: '/', label: 'Главная', icon: Home },
     { path: '/story', label: 'Путешествие', icon: BookOpen },
     { path: '/market', label: 'Рынок', icon: BarChart2 },
+    { path: '/portfolio', label: 'Портфель', icon: Briefcase },
     { path: '/tournament', label: 'Турнир', icon: Trophy },
     { path: '/wardrobe', label: 'Гардероб', icon: Shirt },
     { path: '/profile', label: 'Профиль', icon: User },
     { path: '/settings', label: 'Настройки', icon: Settings },
   ];
 
+  // Мобилка: без Гардероба/Настроек/Темы (они есть в профиле), + Портфель.
+  const mobileItems = [
+    { path: '/', label: 'Главная', icon: Home },
+    { path: '/story', label: 'История', icon: BookOpen },
+    { path: '/market', label: 'Рынок', icon: BarChart2 },
+    { path: '/portfolio', label: 'Портфель', icon: Briefcase },
+    { path: '/tournament', label: 'Турнир', icon: Trophy },
+    { path: '/profile', label: 'Профиль', icon: User },
+  ];
+
   return (
     <div className={`min-h-screen flex ${isDark ? 'bg-[#121212] text-white' : 'bg-[#f3f4f6] text-gray-900'} transition-colors`}>
       
-      {/* 💻 ПК: Боковой Сайдбар */}
+      {/* ПК: Боковой Сайдбар */}
       <aside className={`hidden md:flex flex-col w-64 p-6 border-r ${isDark ? 'border-gray-800 bg-[#1a1a1a]' : 'border-gray-200 bg-white'}`}>
         <div className="flex items-center gap-2 text-xl font-bold mb-10">
           <span className="bg-yellow-400 text-black px-2 py-1 rounded-lg">T</span>
@@ -24,7 +36,7 @@ export default function Layout({ children, isDark, setIsDark }) {
         </div>
         
         <nav className="flex flex-col gap-2 flex-1">
-          {navItems.map((item) => (
+          {desktopItems.map((item) => (
             <NavLink
               key={item.path}
               to={item.path}
@@ -57,9 +69,9 @@ export default function Layout({ children, isDark, setIsDark }) {
           {children}
         </div>
 
-        {/* 📱 Мобилка: Нижняя навигация — ВСЕГДА поверх контента (z-50). */}
+        {/* Мобилка: Нижняя навигация — ВСЕГДА поверх контента (z-50). */}
         <nav className={`md:hidden fixed bottom-0 inset-x-0 z-50 flex justify-around items-center py-2.5 px-2 border-t backdrop-blur-md shadow-[0_-4px_20px_rgba(0,0,0,0.15)] ${isDark ? 'bg-[#1a1a1a]/95 border-gray-800' : 'bg-white/95 border-gray-200'}`}>
-          {navItems.map((item) => (
+          {mobileItems.map((item) => (
             <NavLink
               key={item.path}
               to={item.path}
@@ -71,11 +83,6 @@ export default function Layout({ children, isDark, setIsDark }) {
               <span className="text-[10px] font-medium truncate">{item.label}</span>
             </NavLink>
           ))}
-          {/* Кнопка темы на мобилке (вместо настроек) */}
-          <button onClick={() => setIsDark(!isDark)} className="flex flex-col items-center gap-1 flex-1 min-w-0 py-2 rounded-xl text-gray-400">
-             {isDark ? <Sun size={22} /> : <Moon size={22} />}
-             <span className="text-[10px]">Тема</span>
-          </button>
         </nav>
       </main>
     </div>
