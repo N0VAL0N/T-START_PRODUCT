@@ -1,45 +1,43 @@
 // ===== useMarket: загрузка рынка + фильтры + ленивая подгрузка =====
-// Вынесено из Market.jsx: справочник акций, чанковая загрузка цен,
-// IntersectionObserver, стейты (pricesMap, allTickers, visibleCount), фильтрация.
-// Компонент Market остаётся только рендером.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchQuotes, fetchShares } from '../services/invest';
+import { FIRST_TIME, BLUECHIP, DIVIDEND, RU_TICKERS, sectorById } from '../data/marketFilters';
 
-const CHUNK = 6;          // Размер запроса к API
-const MAX_PARALLEL = 3;   // Параллельных запросов
-const INITIAL_LIMIT = 30; // Сколько карточек сразу показываем
-const LOAD_STEP = 10;     // Сколько карточек добавляем при скролле
+const CHUNK = 6;
+const MAX_PARALLEL = 3;
+const INITIAL_LIMIT = 30;
+const LOAD_STEP = 10;
 
 export function useMarket({ userData } = {}) {
   const [activeFilter, setActiveFilter] = useState('all');
   const [query, setQuery] = useState('');
 
-  const [allTickers, setAllTickers] = useState([]); // Справочник тикеров
-  const [pricesMap, setPricesMap] = useState({});   // Кэш цен по тикерам
+  const [preset, setPreset] = useState(null);
+  const [priceMax, setPriceMax] = useState(null);
+  const [onlyRu, setOnlyRu] = useState(true);
+  const [sector, setSector] = useState(null);
+
+  const [allTickers, setAllTickers] = useState([]);
+  const [pricesMap, setPricesMap] = useState({});
   const [visibleCount, setVisibleCount] = useState(INITIAL_LIMIT);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [pricesSettled, setPricesSettled] = useState(false);
   const [error, setError] = useState(null);
 
   const observerTarget = useRef(null);
   const isLoadingRef = useRef(false);
   const noPriceRef = useRef(new Set());
 
-  // Загрузка цен пачками (CHUNK × MAX_PARALLEL), без дублей.
   const loadPrices = async (tickersToLoad) => {
-    // Дёргаем только тикеры без цены, не помеченные как «без цены».
-    const toLoad = tickersToLoad.filter((t) => !noPriceRef.current.has(t));
+    const toLoad = tickersToLoad.filter((t) => !noPriceRef.current.has(t) && !pricesMap[t]);
     if (isLoadingRef.current || !toLoad.length) return;
     isLoadingRef.current = true;
     setRefreshing(true);
-
     try {
       const chunks = [];
-      for (let i = 0; i < toLoad.length; i += CHUNK) {
-        chunks.push(toLoad.slice(i, i + CHUNK));
-      }
-
+      for (let i = 0; i < toLoad.length; i += CHUNK) chunks.push(toLoad.slice(i, i + CHUNK));
       for (let i = 0; i < chunks.length; i += MAX_PARALLEL) {
         const group = chunks.slice(i, i + MAX_PARALLEL);
         const results = await Promise.all(group.map((chunk) => fetchQuotes(chunk)));
@@ -57,10 +55,10 @@ export function useMarket({ userData } = {}) {
     } finally {
       isLoadingRef.current = false;
       setRefreshing(false);
+      setPricesSettled(true);
     }
   };
 
-  // 1. Справочник (без цен), затем сразу первые цены — одним потоком.
   useEffect(() => {
     let isCancelled = false;
     const loadShares = async () => {
@@ -79,9 +77,9 @@ export function useMarket({ userData } = {}) {
     };
     loadShares();
     return () => { isCancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 2. Ленивая подгрузка при скролле (маячок внизу списка).
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
@@ -102,7 +100,6 @@ export function useMarket({ userData } = {}) {
     return () => { if (target) observer.unobserve(target); };
   }, [visibleCount, allTickers, pricesMap]);
 
-  // 3. Список для отрисовки: обогащение ценами + фильтры + поиск + лимит.
   const displayStocks = useMemo(() => {
     let list = allTickers.map((t) => {
       const priceData = pricesMap[t.ticker];
@@ -115,9 +112,22 @@ export function useMarket({ userData } = {}) {
       };
     });
 
+    if (pricesSettled) list = list.filter((s) => s.price != null);
+    if (onlyRu) list = list.filter((s) => RU_TICKERS.has(s.ticker));
+    if (priceMax != null) list = list.filter((s) => s.price != null && s.price <= priceMax);
+
+    if (preset === 'first_time') list = list.filter((s) => FIRST_TIME.includes(s.ticker));
+    if (preset === 'bluechip') list = list.filter((s) => BLUECHIP.includes(s.ticker));
+    if (preset === 'dividend') list = list.filter((s) => DIVIDEND.includes(s.ticker));
+    if (preset === 'my') list = list.filter((s) => userData?.portfolioStocks?.some((p) => p.ticker === s.ticker));
+
+    if (sector) {
+      const sec = sectorById(sector);
+      if (sec) list = list.filter((s) => sec.tickers.includes(s.ticker));
+    }
+
     if (activeFilter === 'safe') list = list.filter((s) => s.riskLevel === 'Низкий');
     if (activeFilter === 'growth') list = list.filter((s) => s.change > 0);
-    if (activeFilter === 'closed') list = list.filter((s) => s.price === null);
     if (activeFilter === 'my') list = list.filter((s) => userData?.portfolioStocks?.some((p) => p.ticker === s.ticker));
 
     if (query.trim()) {
@@ -125,18 +135,18 @@ export function useMarket({ userData } = {}) {
       list = list.filter((s) => s.ticker.toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q));
     }
 
+    if (preset === 'first_time') list = [...list].sort((a, b) => FIRST_TIME.indexOf(a.ticker) - FIRST_TIME.indexOf(b.ticker));
+
     return list.slice(0, visibleCount);
-  }, [allTickers, pricesMap, activeFilter, query, userData, visibleCount]);
+  }, [allTickers, pricesMap, pricesSettled, onlyRu, priceMax, preset, sector, activeFilter, query, userData, visibleCount]);
 
   const busy = loading || refreshing;
 
   return {
-    // фильтры/поиск
     activeFilter, setActiveFilter, query, setQuery,
-    // данные/стейты
+    preset, setPreset, priceMax, setPriceMax, onlyRu, setOnlyRu, sector, setSector,
     allTickers, pricesMap, visibleCount, displayStocks,
-    loading, refreshing, busy, error,
-    // реф для маячка подгрузки
+    loading, refreshing, busy, error, pricesSettled,
     observerTarget,
   };
 }

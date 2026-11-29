@@ -14,7 +14,7 @@
 //   daysStreak     — серия дней подряд
 const STATE_WHITELIST = [
   'balance', 'portfolio', 'portfolioStocks', 'deals', 'chaptersDone',
-  'achievements', 'champion', 'unlockedOutfits', 'profitability', 'daysStreak',
+  'achievements', 'champion', 'unlockedOutfits', 'profitability', 'daysStreak', 'lastStreakDate',
   // начинка/цели/песочница — тоже принадлежат профилю
   'goal', 'goalSum', 'sandboxAccountId', 'accountMode', 'cardMask',
   'activeOutfit', 'tournamentBestPlace', 'friendInvites', 'analytics',

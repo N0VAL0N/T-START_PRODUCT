@@ -1,20 +1,39 @@
-// Market — рендер каталога акций. Логика загрузки/фильтров — в hooks/useMarket.js.
 import { useState } from 'react';
-import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import { useMarket } from '../hooks/useMarket';
+import { SECTORS, hintFor } from '../data/marketFilters';
+
+const PRESETS = [
+  { id: 'first_time', label: 'Для первого раза', hint: 'Самые понятные бумаги: бизнес, который ты видишь каждый день.' },
+  { id: 'bluechip', label: 'Крупные и надёжные', hint: 'Большие компании, которые меньше скачут вверх-вниз.' },
+  { id: 'dividend', label: 'С дивидендами', hint: 'Платят «бонусы» просто за то, что держишь акцию.' },
+  { id: 'my', label: 'Мои активы', hint: 'Бумаги из твоего портфеля.' },
+];
+
+// «Обучающие» фильтры открываются по мере прохождения глав.
+const EDU = [
+  { id: 'dividend', label: 'Дивидендные', unlockChapter: 2, text: 'Хочешь «бонусы» за владение акцией? Эти компании платят дивиденды.' },
+  { id: 'bluechip', label: 'Голубые фишки', unlockChapter: 3, text: 'Самые крупные компании. Акции меньше скачут вверх-вниз.' },
+];
 
 export default function Market({ onOpenChat, trackEvent, userData, activeOutfit }) {
+  const navigate = useNavigate();
   const {
-    activeFilter, setActiveFilter, query, setQuery,
-    allTickers, visibleCount, displayStocks,
-    loading, refreshing, busy, error,
+    setPreset, preset, priceMax, setPriceMax, onlyRu, setOnlyRu, sector, setSector,
+    query, setQuery,
+    displayStocks, loading, refreshing, busy, error, allTickers,
     observerTarget,
   } = useMarket({ userData });
 
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const done = new Set((userData?.chaptersDone || []).map(Number));
+  const isUnlocked = (ch) => done.has(ch);
+
+  const priceCaps = [null, 100, 300, 500, 1000, 3000, 10000];
 
   return (
     <div className="page-container page-container--wide">
@@ -39,7 +58,6 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
         <p>Не является индивидуальной инвестиционной рекомендацией. Данные API Т-Инвест.</p>
       </div>
 
-      {/* Ошибка загрузки справочника */}
       {error && allTickers.length === 0 && (
         <div className="flex items-start gap-2 p-3 rounded-xl mb-6 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs border border-red-200 dark:border-red-900/40">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
@@ -47,42 +65,125 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
         </div>
       )}
 
-      {/* Поиск и Фильтры */}
-      <div className="flex items-center gap-3 mb-8 mt-2">
+      {/* Поиск */}
+      <div className="flex items-center gap-3 mb-4 mt-2">
         <div className="flex items-center gap-2 p-3 rounded-xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 focus-within:border-yellow-400 focus-within:ring-2 focus-within:ring-yellow-400/20 transition-all flex-1">
           <Search size={18} className="text-gray-400" />
           <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по тикеру или названию" className="bg-transparent outline-none w-full text-sm text-gray-900 dark:text-white placeholder-gray-500" />
         </div>
         <button onClick={() => setIsFilterOpen(true)} className="flex items-center gap-2 px-4 py-3 rounded-xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-[#222] transition-colors shrink-0">
           <Filter size={18} />
-          <span className="hidden sm:inline text-sm font-medium">Фильтры</span>
+          <span className="hidden sm:inline text-sm font-medium">Все фильтры</span>
         </button>
       </div>
 
-      {/* Модалка фильтров */}
+      {/* Базовые фильтры — чипы */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        <button
+          onClick={() => { setPreset(null); }}
+          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${!preset ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-800'}`}
+        >Все</button>
+        <button
+          onClick={() => { setPreset('first_time'); trackEvent?.('Фильтр Для первого раза'); }}
+          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all inline-flex items-center gap-1 ${preset === 'first_time' ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-800'}`}
+        ><Sparkles size={12} /> Для первого раза</button>
+        <button
+          onClick={() => { setPreset('my'); }}
+          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${preset === 'my' ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-800'}`}
+        >Мои активы</button>
+
+        {/* Цена до X */}
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800">
+          <span className="text-xs text-gray-500">Цена до</span>
+          <select
+            value={priceMax == null ? '' : String(priceMax)}
+            onChange={(e) => setPriceMax(e.target.value === '' ? null : Number(e.target.value))}
+            className="bg-transparent text-xs font-semibold text-gray-800 dark:text-gray-200 outline-none"
+          >
+            {priceCaps.map((c) => <option key={String(c)} value={c == null ? '' : c}>{c == null ? 'Любая' : `${c} ₽`}</option>)}
+          </select>
+        </div>
+
+        {/* Россия / Мир */}
+        <div className="flex items-center rounded-full overflow-hidden border border-gray-100 dark:border-gray-800">
+          <button onClick={() => setOnlyRu(true)} className={`px-3 py-1.5 text-xs font-semibold ${onlyRu ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300'}`}>Россия</button>
+          <button
+            onClick={() => { setOnlyRu(false); trackEvent?.('Попытка Мир'); }}
+            className={`px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1 ${!onlyRu ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1a1a1a] text-gray-400'}`}
+          >{!onlyRu && <Lock size={10} />} Мир</button>
+        </div>
+      </div>
+
+      {/* Подсказка кубика для «Для первого раза» */}
+      {preset === 'first_time' && (
+        <div className="mb-4 p-3 rounded-2xl bg-[#fdf8eb] dark:bg-[#2a2416] border border-yellow-100 dark:border-yellow-900/30 flex items-center gap-3">
+          <Mascot outfitId={activeOutfit} size={40} />
+          <p className="text-xs text-gray-700 dark:text-gray-300">Это понятные бизнесы: банки, магазины, связь. Начни с них — и смотри на график!</p>
+        </div>
+      )}
+
+      {/* Отраслевые фильтры (обучающие) */}
+      <div className="flex flex-wrap gap-2 mb-6">
+        {SECTORS.map((s) => {
+          const unlocked = isUnlocked(1);
+          const active = sector === s.id;
+          return (
+            <button
+              key={s.id}
+              onClick={() => {
+                if (!unlocked) { trackEvent?.(`Закрыт сектор ${s.label}`); return; }
+                setSector(active ? null : s.id);
+              }}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 transition-all ${active ? 'bg-yellow-400 text-black' : unlocked ? 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-800' : 'bg-gray-100 dark:bg-[#151515] text-gray-400 cursor-not-allowed'}`}
+            >
+              {!unlocked && <Lock size={10} />} {s.emoji} {s.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Модалка «Все фильтры» (обучающие с замками) */}
       {isFilterOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 w-full max-w-sm rounded-3xl p-6 shadow-2xl relative">
+          <div className="bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 w-full max-w-md rounded-3xl p-6 shadow-2xl relative">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-bold text-gray-900 dark:text-white">Фильтры</h2>
               <button onClick={() => setIsFilterOpen(false)} className="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-gray-800 rounded-full transition-colors"><X size={20} /></button>
             </div>
-            <div className="flex flex-col gap-2 mb-6">
-              {[
-                { id: 'all', label: 'Все' },
-                { id: 'safe', label: 'Безопасные (Низкий риск)' },
-                { id: 'growth', label: 'Растущие' },
-                { id: 'closed', label: 'Закрытые (Нет цены)' },
-                { id: 'my', label: 'Мои активы' },
-              ].map((f) => (
+
+            <p className="text-[11px] uppercase font-bold text-gray-400 mb-2">Базовые</p>
+            <div className="flex flex-col gap-2 mb-5">
+              {PRESETS.map((f) => (
                 <button
                   key={f.id}
-                  onClick={() => { setActiveFilter(f.id); setIsFilterOpen(false); trackEvent(`Фильтр ${f.label}`); }}
-                  className={`w-full text-left px-4 py-3 rounded-xl text-sm font-medium transition-all ${activeFilter === f.id ? 'bg-yellow-400 text-black' : 'bg-gray-50 dark:bg-[#121212] text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a]'}`}
+                  onClick={() => { setPreset(f.id); setIsFilterOpen(false); trackEvent?.(`Фильтр ${f.label}`); }}
+                  className={`w-full text-left px-4 py-3 rounded-xl transition-all ${preset === f.id ? 'bg-yellow-400 text-black' : 'bg-gray-50 dark:bg-[#121212] text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a]'}`}
                 >
-                  {f.label}
+                  <span className="text-sm font-medium">{f.label}</span>
+                  <span className="block text-[11px] opacity-70">{f.hint}</span>
                 </button>
               ))}
+            </div>
+
+            <p className="text-[11px] uppercase font-bold text-gray-400 mb-2">Открываются по главам</p>
+            <div className="flex flex-col gap-2">
+              {EDU.map((f) => {
+                const unlocked = isUnlocked(f.unlockChapter);
+                const active = preset === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    disabled={!unlocked}
+                    onClick={() => { setPreset(active ? null : f.id); setIsFilterOpen(false); trackEvent?.(`Фильтр ${f.label}`); }}
+                    className={`w-full text-left px-4 py-3 rounded-xl transition-all ${!unlocked ? 'bg-gray-100 dark:bg-[#151515] text-gray-400 cursor-not-allowed' : active ? 'bg-yellow-400 text-black' : 'bg-gray-50 dark:bg-[#121212] text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a]'}`}
+                  >
+                    <span className="text-sm font-medium inline-flex items-center gap-1">
+                      {!unlocked && <Lock size={12} />} {f.label}
+                    </span>
+                    <span className="block text-[11px] opacity-70">{unlocked ? f.text : 'Откроется после соответствующей главы истории.'}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -94,11 +195,15 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="p-4 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 h-24 skeleton" />
           ))
+        ) : displayStocks.length === 0 ? (
+          <div className="col-span-full text-center py-10 text-gray-400 text-sm">
+            {busy ? 'Загружаем цены…' : 'Нет акций под выбранные фильтры.'}
+          </div>
         ) : (
           displayStocks.map((stock) => (
             <button
               key={stock.ticker}
-              onClick={() => trackEvent(`Клик по ${stock.ticker}`)}
+              onClick={() => { trackEvent?.(`Клик по ${stock.ticker}`); if (stock.price != null) navigate(`/buy/${stock.ticker}`); }}
               className="group relative overflow-hidden w-full text-left p-4 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 hover:border-yellow-400/80 dark:hover:border-yellow-500/60 transition-all shadow-sm"
             >
               <div className="relative flex items-center justify-between gap-3">
@@ -112,15 +217,13 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
                       <span className="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400 truncate">{stock.name}</span>
                     </p>
                     <div className="mt-1">
-                      {stock.price != null ? <RiskPill level={stock.riskLevel} variant="dot" /> : <span className="text-[10px] text-gray-400">Нет данных</span>}
+                      <RiskPill level={stock.riskLevel} variant="dot" />
                     </div>
                   </div>
                 </div>
 
                 <div className="text-right shrink-0">
-                  <p className="font-bold text-gray-900 dark:text-white tabular-nums">
-                    {stock.price != null ? fmtPrice(stock.price) : <span className="text-gray-400">—</span>}
-                  </p>
+                  <p className="font-bold text-gray-900 dark:text-white tabular-nums">{fmtPrice(stock.price)}</p>
                   <div className={`mt-1 inline-flex items-center gap-0.5 text-xs font-semibold px-1.5 py-0.5 rounded-md ${
                     stock.change == null ? 'text-gray-400'
                       : stock.change >= 0 ? 'text-green-600 dark:text-green-400 bg-green-500/10'
@@ -133,17 +236,21 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
                   </div>
                 </div>
               </div>
+
+              {/* Подсказка кубика для подборки «Для первого раза» */}
+              {preset === 'first_time' && hintFor(stock.ticker) && (
+                <p className="mt-2 text-[11px] leading-snug text-gray-500 dark:text-gray-400 border-t border-gray-100 dark:border-gray-800 pt-2">
+                  {hintFor(stock.ticker)}
+                </p>
+              )}
             </button>
           ))
         )}
       </div>
 
-      {/* Маячок для загрузки (внизу списка) */}
+      {/* Маячок подгрузки */}
       <div ref={observerTarget} className="h-20 flex items-center justify-center mt-4">
         {refreshing && <Loader2 className="animate-spin text-yellow-500" size={24} />}
-        {!refreshing && !loading && visibleCount >= allTickers.length && allTickers.length > 0 && (
-          <p className="text-sm text-gray-400">Все активы загружены</p>
-        )}
       </div>
 
       {/* Плавающий маскот */}

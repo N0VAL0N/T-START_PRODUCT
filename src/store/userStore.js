@@ -68,6 +68,7 @@ function normalizeUserData(data) {
     portfolio: Number(data.portfolio) || 0,
     deals: Number(data.deals) || 0,
     daysStreak: Number(data.daysStreak) || 0,
+    lastStreakDate: typeof data.lastStreakDate === 'string' ? data.lastStreakDate : null,
     profitability: Number(data.profitability) || 0,
     analytics: capAnalytics(data.analytics),
     portfolioStocks: Array.isArray(data.portfolioStocks) ? data.portfolioStocks : [],
@@ -116,6 +117,18 @@ export const useUserStore = create(
         return { onboardingGoal: next };
       }),
       setUser: (user) => set({ serverUser: user || null }),
+      setGoal: (goal, goalSum) => set((s) => (
+        s.userData ? { userData: { ...s.userData, goal: goal || s.userData.goal, goalSum: Number(goalSum) || s.userData.goalSum } } : s
+      )),
+      touchStreak: () => set((s) => {
+        if (!s.userData) return s;
+        const today = new Date().toISOString().slice(0, 10);
+        const last = s.userData.lastStreakDate;
+        if (last === today) return s;
+        const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        const nextStreak = last === yesterday ? (Number(s.userData.daysStreak) || 0) + 1 : 1;
+        return { userData: { ...s.userData, daysStreak: nextStreak, lastStreakDate: today } };
+      }),
 
       // Кэш живых котировок (НЕ персистится — только текущая сессия).
       // Структура: { [ticker]: quote }. Источник — /api/quotes (реальный API).
@@ -145,6 +158,7 @@ export const useUserStore = create(
               portfolio: 0,
               deals: 0,
               daysStreak: 0,
+              lastStreakDate: null,
               profitability: 0,
               analytics: [],
               portfolioStocks: [],
@@ -194,6 +208,30 @@ export const useUserStore = create(
         }),
 
       // ---------- профиль / главы / счёт ----------
+      // Продажа: убираем одну единицу бумаги (по цене покупки), возвращаем деньги в баланс.
+      sellStock: (stock, price) =>
+        set((s) => {
+          if (!s.userData) return s;
+          const list = Array.isArray(s.userData.portfolioStocks) ? [...s.userData.portfolioStocks] : [];
+          const idx = list.findIndex((p) => p.ticker === stock.ticker);
+          if (idx === -1) return s;
+          const soldPrice = Number(price) || Number(list[idx].price) || 0;
+          list.splice(idx, 1);
+          return {
+            userData: {
+              ...s.userData,
+              balance: (Number(s.userData.balance) || 0) + soldPrice,
+              portfolio: Math.max(0, (Number(s.userData.portfolio) || 0) - soldPrice),
+              deals: (Number(s.userData.deals) || 0) + 1,
+              portfolioStocks: list,
+              analytics: capAnalytics([
+                ...(s.userData.analytics || []),
+                { time: new Date().toLocaleTimeString(), event: `Продана акция ${stock.ticker}` },
+              ]),
+            },
+          };
+        }),
+
       updateAvatar: (base64) =>
         set((s) => (s.userData ? { userData: { ...s.userData, avatar: base64 } } : s)),
 

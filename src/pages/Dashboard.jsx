@@ -1,15 +1,14 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Trophy, Plus, TrendingUp, TrendingDown, Flame, Loader2 } from 'lucide-react';
+import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil  } from 'lucide-react';
 import Mascot from '../components/Mascot';
 import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
 import { useUserStore } from '../store/userStore';
 
 export default function Dashboard({ userData, onOpenChat, trackEvent }) {
-  const navigate = useNavigate();
   const [depositOpen, setDepositOpen] = useState(false);
   const setBalance = useUserStore((s) => s.setBalance);
+  const setGoal = useUserStore((s) => s.setGoal);
 
   const stocks = useMemo(() => userData.portfolioStocks || [], [userData.portfolioStocks]);
 
@@ -46,7 +45,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
     };
   }, [stocks, byTicker, userData.portfolio]);
 
-  const goalAmount = 5000;
+  const goalAmount = Number(userData.goalSum) || 5000;
   const goalProgress = Math.min(Math.round((portfolioValue / goalAmount) * 100), 100);
 
   return (
@@ -64,7 +63,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
         </div>
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-1  gap-4 mb-6">
         <div className="md:col-span-2 p-6 rounded-3xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
           <div className="flex justify-between border-b border-gray-100 dark:border-gray-800 pb-4 mb-4">
             <div>
@@ -82,8 +81,22 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
           </div>
 
           <div className="mb-6">
-            <div className="flex justify-between text-sm mb-1 text-gray-900 dark:text-white">
-              <span>Цель: {userData.goal} ({goalAmount} ₽)</span>
+            <div className="flex justify-between items-center text-sm mb-1 text-gray-900 dark:text-white">
+              <span className="flex items-center gap-1.5">
+                Цель: {userData.goal} ({goalAmount} ₽)
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newGoal = window.prompt('Название цели', userData.goal || '');
+                    const newSum = window.prompt('Сумма цели, ₽', String(userData.goalSum || goalAmount));
+                    if (newGoal != null) setGoal(newGoal, Number(newSum) || goalAmount);
+                  }}
+                  className="p-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-yellow-500 transition-colors"
+                  title="Изменить цель"
+                >
+                  <Pencil size={14} />
+                </button>
+              </span>
               <span>{goalProgress}%</span>
             </div>
             <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
@@ -128,38 +141,18 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
           </button>
         </div>
 
-        {/* Блок Дружеского вызова */}
-        <div onClick={() => navigate('/tournament')} className="p-6 rounded-3xl bg-linear-to-br from-yellow-400 to-orange-500 flex flex-col justify-between text-black cursor-pointer hover:opacity-90 transition-opacity">
-          <div>
-            <Trophy size={32} className="mb-3" />
-            <p className="font-bold text-lg leading-tight mb-1">Дружеский вызов</p>
-            <p className="text-xs font-medium opacity-80 mb-4">Пригласи друзей и соревнуйся по доходности.</p>
-            <div className="bg-black/10 p-2 rounded-xl text-center">
-              <p className="text-[10px] uppercase font-bold opacity-70">Твоя доходность</p>
-              <p className="text-2xl font-bold">{portfolioReturn >= 0 ? '+' : ''}{portfolioReturn}%</p>
-            </div>
-          </div>
-        </div>
       </div>
 
+
+      {/* Маскот: клик открывает чат, без «прыжков» */}
       <div
         onClick={() => { trackEvent('Открыт чат ассистента'); onOpenChat?.(); }}
-        className="p-4 rounded-3xl flex items-center gap-4 cursor-pointer hover:opacity-90 transition-opacity bg-[#fdf8eb] dark:bg-[#2a2416] border border-yellow-100 dark:border-yellow-900/30"
-      >
-        <Mascot outfitId={userData.activeOutfit} size={64} />
-        <div className="flex-1">
-          <h3 className="font-bold text-lg text-gray-900 dark:text-white">T-Start Ассистент</h3>
-          <p className="text-sm text-gray-600 dark:text-gray-400">Привет! Я помогу собрать портфель с нуля. Нажми на меня.</p>
-        </div>
-        <span className="text-yellow-500 text-2xl">›</span>
-      </div>
-
-      <div
-        onClick={() => { trackEvent('Переход в Историю с героя'); navigate('/story'); }}
         className="flex flex-col items-center justify-center mt-12 mb-8 cursor-pointer hover:scale-105 transition-transform"
       >
-        <Mascot outfitId={userData.activeOutfit} size={160} className="animate-bounce" />
-        <p className="text-yellow-600 dark:text-yellow-500 font-medium mt-4 text-sm md:text-base">Готов отправиться в путешествие по миру Инвестиций</p>
+        <Mascot outfitId={userData.activeOutfit} size={160} />
+        <p className="text-yellow-600 dark:text-yellow-500 font-medium mt-4 text-sm md:text-base text-center">
+          Привет, {userData.name || 'друг'}! Чем могу помочь?
+        </p>
       </div>
 
       <DepositModal

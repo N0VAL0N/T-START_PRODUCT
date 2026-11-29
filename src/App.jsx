@@ -1,11 +1,11 @@
-import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { useState, useEffect, useRef, lazy, Suspense, } from 'react';
+import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
 import Dashboard from './pages/Dashboard';
 import Onboarding from './pages/Onboarding';
 import Auth from './pages/Auth';
-import { openSandboxAccount } from './services/invest';
+import { openSandboxAccount, fetchQuotes } from './services/invest';
 import { getMe, putState } from './api/auth';
 import { useUserStore } from './store/userStore';
 
@@ -16,12 +16,39 @@ const Tournament = lazy(() => import('./pages/Tournament'));
 const Story = lazy(() => import('./pages/Story'));
 const Wardrobe = lazy(() => import('./pages/Wardrobe'));
 const ChatModal = lazy(() => import('./components/ChatModal'));
+const BuyModal = lazy(() => import('./components/BuyModal'));
 
 function PageFallback() {
   return (
     <div className="min-h-[40vh] flex items-center justify-center">
       <div className="w-8 h-8 border-4 border-yellow-400 border-t-transparent rounded-full animate-spin" />
     </div>
+  );
+}
+
+function TradePage({ userData, executeTrade, sellStock, trackEvent }) {
+  const { ticker } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const isSell = location.pathname.startsWith('/sell');
+  const [stock, setStock] = useState(null);
+  useEffect(() => {
+    fetchQuotes([ticker]).then((q) => setStock(q?.[0] || null)).catch(() => setStock(null));
+  }, [ticker]);
+  if (!stock) return null;
+  return (
+    <BuyModal
+      stock={stock}
+      activeOutfit={userData?.activeOutfit}
+      mode={isSell ? 'sell' : 'buy'}
+      onBack={() => navigate(-1)}
+      onBuy={(s, qty) => {
+        if (isSell) { for (let i = 0; i < qty; i++) sellStock?.(s, Number(s.price) || 0); }
+        else executeTrade?.(s, (Number(s.price) || 0) * qty);
+        trackEvent?.(`${isSell ? 'Продажа' : 'Покупка'} ${s.ticker} x${qty}`);
+        navigate(-1);
+      }}
+    />
   );
 }
 
@@ -44,6 +71,8 @@ export default function App() {
   const setSandboxAccountId = useUserStore((s) => s.setSandboxAccountId);
   const setUserDataAction = useUserStore((s) => s.setUserData);
   const syncOutfits = useUserStore((s) => s.syncOutfits);
+  const touchStreak = useUserStore((s) => s.touchStreak);
+  const sellStock = useUserStore((s) => s.sellStock);
 
   useEffect(() => {
     if (isDark) document.documentElement.classList.add('dark');
@@ -73,7 +102,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (hasHydrated && userData) syncOutfits();
+    if (hasHydrated && userData) { syncOutfits(); touchStreak(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasHydrated]);
 
@@ -178,6 +207,8 @@ export default function App() {
                     <Routes>
                       <Route path="/" element={<Dashboard userData={userData} onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} />} />
                       <Route path="/market" element={<Market onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} userData={userData} activeOutfit={userData?.activeOutfit} />} />
+                      <Route path="/buy/:ticker" element={<TradePage executeTrade={executeTrade} sellStock={sellStock} userData={userData} trackEvent={trackEvent} />} />
+                      <Route path="/sell/:ticker" element={<TradePage executeTrade={executeTrade} sellStock={sellStock} userData={userData} trackEvent={trackEvent} />} />
                       <Route path="/wardrobe" element={<Wardrobe />} />
                       <Route path="/profile" element={<Profile userData={userData} updateAvatar={updateAvatar} />} />
                       <Route path="/settings" element={<SettingsPage userData={userData} />} />
