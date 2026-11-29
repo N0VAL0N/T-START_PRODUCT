@@ -63,8 +63,9 @@ const CandleChart = ({ data }) => {
 };
 
 // --- ОСНОВНОЙ КОМПОНЕНТ ---
-export default function AssetDetail({ userData, activeOutfit }) {
-  const { ticker } = useParams();
+export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp, onClose }) {
+  const params = useParams();
+  const ticker = tickerProp || params.ticker;
   const navigate = useNavigate();
   const [stock, setStock] = useState(null);
   const [candles, setCandles] = useState(null);
@@ -116,7 +117,7 @@ export default function AssetDetail({ userData, activeOutfit }) {
     <div className="min-h-screen bg-gray-50 dark:bg-[#0a0a0a] pb-24">
       {/* Хедер с кнопкой Назад */}
       <header className="sticky top-0 z-40 bg-gray-50/80 dark:bg-[#0a0a0a]/80 backdrop-blur-md px-4 py-3 flex items-center gap-3">
-        <button onClick={() => navigate(-1)} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
+        <button onClick={() => (onClose ? onClose() : navigate(-1))} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
           <ChevronLeft size={24} className="text-gray-900 dark:text-white" />
         </button>
         <div className="flex-1">
@@ -227,12 +228,12 @@ export default function AssetDetail({ userData, activeOutfit }) {
         {/* Блок 6: Кнопки Купить / Продать */}
         <div className="flex gap-3 mt-8">
           {buyUnlocked && (
-            <button className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+            <button onClick={() => { onClose?.(); navigate(`/buy/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
               Купить
             </button>
           )}
           {sellUnlocked && (
-            <button className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+            <button onClick={() => { onClose?.(); navigate(`/sell/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
               Продать
             </button>
           )}

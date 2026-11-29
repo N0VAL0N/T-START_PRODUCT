@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import { useMarket } from '../hooks/useMarket';
+import AssetDetail from './AssetDetail';
 import { SECTORS, hintFor } from '../data/marketFilters';
 
 const PRESETS = [
@@ -21,7 +21,6 @@ const EDU = [
 ];
 
 export default function Market({ onOpenChat, trackEvent, userData, activeOutfit }) {
-  const navigate = useNavigate();
   const {
     setPreset, preset, priceMax, setPriceMax, onlyRu, setOnlyRu, sector, setSector,
     query, setQuery,
@@ -30,6 +29,7 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
   } = useMarket({ userData });
 
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [detailTicker, setDetailTicker] = useState(null);
   const done = new Set((userData?.chaptersDone || []).map(Number));
   const isUnlocked = (ch) => done.has(ch);
 
@@ -144,7 +144,7 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
 
       {/* Модалка «Все фильтры» (обучающие с замками) */}
       {isFilterOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
           <div className="bg-white dark:bg-[#1e1e1e] border border-gray-200 dark:border-gray-800 w-full max-w-md rounded-3xl p-6 shadow-2xl relative">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-bold text-gray-900 dark:text-white">Фильтры</h2>
@@ -203,7 +203,8 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           displayStocks.map((stock) => (
             <button
               key={stock.ticker}
-              onClick={() => { trackEvent?.(`Клик по ${stock.ticker}`); if (stock.price != null) navigate(`/buy/${stock.ticker}`); }}
+
+              onClick={() => { trackEvent?.(`Клик по ${stock.ticker}`); if (stock.price != null) setDetailTicker(stock.ticker); }}
               className="group relative overflow-hidden w-full text-left p-4 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 hover:border-yellow-400/80 dark:hover:border-yellow-500/60 transition-all shadow-sm"
             >
               <div className="relative flex items-center justify-between gap-3">
@@ -259,6 +260,20 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           <Mascot outfitId={activeOutfit} size={48} />
         </button>
       </div>
+
+
+      {/* Модалка карточки акции (AssetDetail) поверх навигации */}
+      {detailTicker && (
+        <div className="fixed inset-0 z-[100] overflow-y-auto bg-gray-50 dark:bg-[#0a0a0a]">
+          <AssetDetail
+            ticker={detailTicker}
+            userData={userData}
+            activeOutfit={activeOutfit}
+            onClose={() => setDetailTicker(null)}
+          />
+        </div>
+      )}
+
     </div>
   );
 }

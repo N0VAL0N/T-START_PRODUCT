@@ -129,7 +129,7 @@ async function handler(req, res) {
       return send(res, 200, { accounts });
     }
 
-    if (path === '/api/instruments' || path === '/api/quotes') {
+    if (path === '/api/instruments' || path === '/api/quotes' || path === '/api/invest/quotes') {
       // Упрощенная версия handleQuotes
       const param = url.searchParams.get('tickers');
       let tickers = [];
