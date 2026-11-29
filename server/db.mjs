@@ -69,6 +69,32 @@ export function ensureSchema() {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
       `);
+      // Владелец счёта песочницы T-Invest: accountId → ключ пользователя.
+      // Без этой таблицы любой клиент мог слать заявки на чужой accountId (IDOR).
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS sandbox_accounts (
+          account_id TEXT PRIMARY KEY,
+          user_key   TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS sandbox_accounts_user_key_idx ON sandbox_accounts (user_key);
+      `);
+      // Журнал пополнений: дневной лимит считается по БД, а не по памяти процесса
+      // (иначе рестарт/второй инстанс «обнуляли» лимит и печатали деньги).
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS deposits (
+          id         BIGSERIAL PRIMARY KEY,
+          user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          amount     INTEGER NOT NULL,
+          day        DATE NOT NULL DEFAULT CURRENT_DATE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS deposits_user_day_idx ON deposits (user_id, day);
+      `);
       return true;
     } catch (e) {
       console.warn('[db] ensureSchema failed:', e.message);
@@ -81,4 +107,28 @@ export function ensureSchema() {
 export function query(text, params) {
   if (!pool) throw new Error('DB_UNAVAILABLE');
   return pool.query(text, params);
+}
+
+/**
+ * Выполнить набор запросов в одной транзакции.
+ * Нужно для денежных операций (сделка/пополнение): читаем состояние с
+ * SELECT ... FOR UPDATE, меняем, пишем — без гонок между параллельными запросами.
+ * @template T
+ * @param {(client: import('pg').PoolClient) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withTransaction(fn) {
+  if (!pool) throw new Error('DB_UNAVAILABLE');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch { /* соединение уже могло умереть */ }
+    throw e;
+  } finally {
+    client.release();
+  }
 }

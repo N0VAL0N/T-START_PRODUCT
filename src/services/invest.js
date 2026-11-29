@@ -11,6 +11,8 @@ export const isInvestConfigured = () => true;
 async function call(path, body = {}) {
   const res = await fetch(`${API}${path}`, {
     method: 'POST',
+    // Сессия живёт в httpOnly-cookie: без credentials сервер не узнает владельца счёта.
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -67,7 +69,7 @@ export async function fetchShares() {
  * Возвращает { limit, used, remaining }.
  */
 export async function fetchDepositLimit(userId) {
-  const res = await fetch(`${API}/deposit/limit?userId=${encodeURIComponent(userId || 'anon')}`);
+  const res = await fetch(`${API}/deposit/limit?userId=${encodeURIComponent(userId || 'anon')}`, { credentials: 'include' });
   if (!res.ok) throw new Error(`DEPOSIT_LIMIT_ERROR_${res.status}`);
   return res.json();
 }
@@ -81,6 +83,7 @@ export async function fetchDepositLimit(userId) {
 export async function requestDeposit(userId, amount, reason = null) {
   const res = await fetch(`${API}/deposit`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ userId, amount, reason }),
   });

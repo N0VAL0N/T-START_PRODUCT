@@ -6,48 +6,46 @@ import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
 import GoalModal from '../components/GoalModal';
 import { useUserStore } from '../store/userStore';
+import { aggregateHoldings } from '../utils/portfolio';
 
 export default function Dashboard({ userData, onOpenChat, trackEvent }) {
   const navigate = useNavigate();
   const [depositOpen, setDepositOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const setBalance = useUserStore((s) => s.setBalance);
+  const applyEconomy = useUserStore((s) => s.applyEconomy);
   const setGoal = useUserStore((s) => s.setGoal);
 
-  const stocks = useMemo(() => userData.portfolioStocks || [], [userData.portfolioStocks]);
+  const holdings = useMemo(() => aggregateHoldings(userData.portfolioStocks), [userData.portfolioStocks]);
 
   // Тикеры для котировок — ТОЛЬКО бумаги из портфеля пользователя.
-  // Если портфель пуст — ничего не грузим (не дёргаем API «просто так»).
-  const tickers = useMemo(
-    () => [...new Set(stocks.map((s) => s.ticker).filter(Boolean))],
-    [stocks]
-  );
+  const tickers = useMemo(() => holdings.map((h) => h.ticker), [holdings]);
 
   const { byTicker, loading } = useQuotes(tickers);
 
-  // Текущая стоимость портфеля: по реальным ценам (fallback — цена покупки).
+  // Текущая стоимость портфеля: кол-во × реальная цена (fallback — средняя покупки).
   const { portfolioValue, portfolioReturn } = useMemo(() => {
-    if (!stocks.length) {
+    if (!holdings.length) {
       return { portfolioValue: Number(userData.portfolio) || 0, portfolioReturn: 0 };
     }
     let value = 0;
     let weightedChange = 0;
     let weightSum = 0;
-    for (const s of stocks) {
-      const q = byTicker[s.ticker];
-      const price = q?.priceExact ?? s.price;
-      value += price;
+    for (const h of holdings) {
+      const q = byTicker[h.ticker];
+      const price = Number(q?.priceExact ?? h.avgPrice) || 0;
+      value += price * h.qty;
       const ch = q?.change;
       if (ch != null) {
-        weightedChange += ch * (s.price || 1);
-        weightSum += (s.price || 1);
+        weightedChange += ch * (h.invested || price || 1);
+        weightSum += (h.invested || price || 1);
       }
     }
     return {
       portfolioValue: Math.round(value),
       portfolioReturn: weightSum > 0 ? Number((weightedChange / weightSum).toFixed(2)) : 0,
     };
-  }, [stocks, byTicker, userData.portfolio]);
+  }, [holdings, byTicker, userData.portfolio]);
 
   const goalAmount = Number(userData.goalSum) || 5000;
   const goalProgress = Math.min(Math.round((portfolioValue / goalAmount) * 100), 100);
@@ -107,14 +105,14 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
           <div className="mb-4">
             <p className="text-xs text-gray-500 mb-2">В портфеле:</p>
             <div className="space-y-1">
-              {stocks.length > 0 ? (
-                stocks.slice(0, 5).map((s, i) => {
-                  const q = byTicker[s.ticker];
-                  const price = q?.price != null ? `${q.price} ₽` : '—';
+              {holdings.length > 0 ? (
+                holdings.slice(0, 5).map((h) => {
+                  const q = byTicker[h.ticker];
+                  const price = q?.priceExact != null ? `${q.priceExact} ₽` : '—';
                   const change = q?.change;
                   return (
-                    <div key={i} className="flex justify-between text-xs text-gray-700 dark:text-gray-300">
-                      <span>{s.ticker} <span className="text-gray-400">{s.name}</span></span>
+                    <div key={h.ticker} className="flex justify-between text-xs text-gray-700 dark:text-gray-300">
+                      <span>{h.ticker} <span className="text-gray-400">{h.name}</span> <span className="text-gray-400">×{h.qty}</span></span>
                       <span className="flex items-center gap-2">
                         <span>{price}</span>
                         {change != null && (
@@ -129,7 +127,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
               ) : (
                 <p className="text-xs text-gray-400">Пока пусто. Купи акции через ИИ.</p>
               )}
-              {stocks.length > 5 && <p className="text-[10px] text-gray-500">...и еще {stocks.length - 5}</p>}
+              {holdings.length > 5 && <p className="text-[10px] text-gray-500">...и еще {holdings.length - 5}</p>}
             </div>
           </div>
 
@@ -166,9 +164,10 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
         open={depositOpen}
         onClose={() => setDepositOpen(false)}
         userData={userData}
-        onDeposit={(amount) => {
-          const current = Number(userData.balance) || 0;
-          setBalance(current + amount);
+        onDeposit={(amount, res) => {
+          // Сервер вернул новую экономику — берём её (не прибавляем дважды).
+          if (res?.economy) applyEconomy(res.economy);
+          else setBalance((Number(userData.balance) || 0) + amount);
         }}
       />
     </div>

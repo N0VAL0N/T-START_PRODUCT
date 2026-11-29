@@ -124,9 +124,14 @@ export function createInvest({ httpsJson, config }) {
     } catch { return 0; }
   }
 
-  async function ensureSandboxFunds(accountId, minRub = 1000, topUpRub = 100000) {
+  // Разовое пополнение при СОЗДАНИИ счёта. Дальше деньги приходят только через
+  // /api/deposit (единый журнал + дневной лимит). Раньше здесь было авто-пополнение
+  // при каждом обращении: баланс < 1000 ₽ → снова 100 000 ₽ = бесконечные деньги.
+  const OPEN_GRANT_RUB = Number(config.SANDBOX_OPEN_GRANT_RUB ?? config.ENV.SANDBOX_OPEN_GRANT_RUB ?? 100000);
+
+  async function ensureSandboxFunds(accountId, { minRub = 1000, topUpRub = 100000, allowTopUp = false } = {}) {
     const bal = await getRubBalance(accountId);
-    if (bal < minRub) {
+    if (allowTopUp && bal < minRub) {
       await investCall('SandboxService/SandboxPayIn', { accountId, amount: { currency: 'rub', units: String(topUpRub), nano: 0 } });
       return { toppedUp: true, balance: bal };
     }
@@ -137,22 +142,26 @@ export function createInvest({ httpsJson, config }) {
   // Ключ userKey = id пользователя (или стабильный clientId для анонимов).
   async function openSandbox(userKey = 'anon') {
     // Если в env зафиксирован один счёт — используем его (демо-режим, общий).
+    // Только в этом режиме допустимо авто-пополнение (иначе демо «умирает» без денег).
     if (FIXED_ACCOUNT_ID) {
       accountByUser.set(userKey, FIXED_ACCOUNT_ID);
-      await ensureSandboxFunds(FIXED_ACCOUNT_ID);
+      await ensureSandboxFunds(FIXED_ACCOUNT_ID, { allowTopUp: true });
       return FIXED_ACCOUNT_ID;
     }
     const cached = accountByUser.get(userKey);
-    if (cached) {
-      await ensureSandboxFunds(cached);
-      return cached;
-    }
-    // Новый пользователь → свой собственный счёт песочницы.
+    if (cached) return cached;
+    // Новый пользователь → свой собственный счёт песочницы + разовый стартовый грант.
     const data = await investCall('SandboxService/OpenSandboxAccount', {});
     const accountId = data?.accountId;
     if (!accountId) throw new Error('SANDBOX_ACCOUNT_NOT_CREATED');
     accountByUser.set(userKey, accountId);
-    await investCall('SandboxService/SandboxPayIn', { accountId, amount: { currency: 'rub', units: '100000', nano: 0 } });
+    if (OPEN_GRANT_RUB > 0) {
+      try {
+        await investCall('SandboxService/SandboxPayIn', { accountId, amount: { currency: 'rub', units: String(Math.round(OPEN_GRANT_RUB)), nano: 0 } });
+      } catch (e) {
+        console.warn('[invest] open grant failed:', e.message);
+      }
+    }
     return accountId;
   }
 
@@ -221,6 +230,6 @@ export function createInvest({ httpsJson, config }) {
     investCall, getAllShares, getShare, getLastPrice, computeRisk, getQuote,
     listSandboxAccounts, getRubBalance, ensureSandboxFunds, openSandbox,
     sandboxPayIn, getPortfolio, resolveTradeableShare, getCandles, getBrand,
-    getTradableShares,
+    getTradableShares, fixedAccountId: FIXED_ACCOUNT_ID,
   };
 }

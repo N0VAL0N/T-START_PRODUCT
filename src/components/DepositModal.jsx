@@ -71,7 +71,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       setStatus({ limit: res.limit, used: res.used, remaining: res.remaining });
       setDone({ amount: value, remaining: res.remaining });
       setCustom('');
-      onDeposit?.(value);
+      onDeposit?.(value, res);
       trackEvent?.(`Пополнение ${reason === 'quest' ? 'за задание' : 'вручную'} на ${value} ₽`);
     } catch (e) {
       if (e.code === 'DEPOSIT_LIMIT_EXCEEDED') {
@@ -188,7 +188,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       )}
 
       <p className="flex items-center gap-2 text-xs text-gray-400 mt-4">
-        <Coins size={14} /> Баланс хранится локально (IndexedDB); лимит проверяется на сервере.
+        <Coins size={14} /> Баланс и журнал пополнений хранит сервер; дневной лимит считается по БД.
       </p>
     </SettingsModal>
   );

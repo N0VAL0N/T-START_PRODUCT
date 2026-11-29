@@ -6,7 +6,8 @@ import Dashboard from './pages/Dashboard';
 import Onboarding from './pages/Onboarding';
 import Auth from './pages/Auth';
 import { openSandboxAccount, fetchQuotes } from './services/invest';
-import { getMe, putState } from './api/auth';
+import { getMe, putState, buyShares, sellShares } from './api/auth';
+import { holdingQty } from './utils/portfolio';
 import { useUserStore } from './store/userStore';
 
 const Market = lazy(() => import('./pages/Market'));
@@ -27,25 +28,45 @@ function PageFallback() {
   );
 }
 
-function TradePage({ userData, executeTrade, sellStock, trackEvent }) {
+function TradePage({ userData, onTrade, trackEvent }) {
   const { ticker } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
   const isSell = location.pathname.startsWith('/sell');
   const [stock, setStock] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     fetchQuotes([ticker]).then((q) => setStock(q?.[0] || null)).catch(() => setStock(null));
   }, [ticker]);
   if (!stock) return null;
+
+  // Сколько штук уже есть — для продажи больше этого не дадим выбрать.
+  const owned = holdingQty(userData?.portfolioStocks, stock.ticker);
+  // Для покупки — сколько влезает по балансу (сервер всё равно проверит сам).
+  const affordable = Math.floor((Number(userData?.balance) || 0) / (Number(stock.price) || 1));
+  const maxQty = isSell ? owned : Math.min(500, Math.max(1, affordable));
+
   return (
     <BuyModal
       stock={stock}
       activeOutfit={userData?.activeOutfit}
       mode={isSell ? 'sell' : 'buy'}
+      balance={Number(userData?.balance) || 0}
+      maxQty={maxQty}
+      error={error || (isSell && owned === 0 ? 'У тебя нет этих бумаг в портфеле.' : '')}
+      busy={busy}
       onBack={() => navigate(-1)}
-      onBuy={(s, qty) => {
-        if (isSell) { for (let i = 0; i < qty; i++) sellStock?.(s, Number(s.price) || 0); }
-        else executeTrade?.(s, (Number(s.price) || 0) * qty);
+      onBuy={async (s, qty) => {
+        if (isSell && owned === 0) return;
+        setError('');
+        setBusy(true);
+        const r = await onTrade(s, qty, isSell ? 'sell' : 'buy');
+        setBusy(false);
+        if (!r?.ok) {
+          setError(r?.message || 'Не удалось выполнить сделку. Попробуй ещё раз.');
+          return;
+        }
         trackEvent?.(`${isSell ? 'Продажа' : 'Покупка'} ${s.ticker} x${qty}`);
         navigate(-1);
       }}
@@ -74,6 +95,7 @@ export default function App() {
   const syncOutfits = useUserStore((s) => s.syncOutfits);
   const touchStreak = useUserStore((s) => s.touchStreak);
   const sellStock = useUserStore((s) => s.sellStock);
+  const applyEconomy = useUserStore((s) => s.applyEconomy);
 
   useEffect(() => {
     if (isDark) document.documentElement.classList.add('dark');
@@ -108,14 +130,13 @@ export default function App() {
   }, [hasHydrated]);
 
   // ---- Авто-синхронизация прогресса с сервером (user_state) ----
-  // Сохраняем «начинку» профиля (баланс/цели/песочница/достижения) в БД
-  // (debounce), только когда пользователь авторизован. При входе на другом
-  // устройстве Auth подтянет этот state из /api/me.
+  // Отправляем ТОЛЬКО то, что клиент вправе менять (прогресс/цели/настройки).
+  // Баланс, портфель, deals, наряды и sandboxAccountId считает сервер:
+  // попытка прислать их → 403 FORBIDDEN_FIELD (см. server/state.mjs).
   const SYNC_FIELDS = [
-    'balance', 'portfolio', 'portfolioStocks', 'deals', 'chaptersDone',
-    'achievements', 'champion', 'unlockedOutfits', 'profitability', 'daysStreak',
-    'goal', 'goalSum', 'sandboxAccountId', 'accountMode', 'cardMask',
-    'activeOutfit', 'tournamentBestPlace', 'friendInvites', 'analytics',
+    'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
+    'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
+    'tournamentBestPlace', 'friendInvites', 'analytics',
   ];
   const lastSyncRef = useRef('');
   const syncTimerRef = useRef(null);
@@ -130,7 +151,10 @@ export default function App() {
 
     clearTimeout(syncTimerRef.current);
     syncTimerRef.current = setTimeout(() => {
-      putState(snapshot).catch(() => { /* офлайн/ошибка — не мешаем игре */ });
+      putState(snapshot)
+        // Ответ сервера содержит нормализованную правду: обновляем экономику из неё.
+        .then((r) => { if (r?.state) applyEconomy(r.state); })
+        .catch(() => { /* офлайн/ошибка — не мешаем игре */ });
     }, 1200);
 
     return () => clearTimeout(syncTimerRef.current);
@@ -169,9 +193,29 @@ export default function App() {
     }
   };
 
-  const executeTrade = (stock, price) => {
-    executeTradeAction(stock, price);
-    syncOutfits();
+  // Единая точка исполнения сделки. Сначала СЕРВЕР (/api/trade): только он считает
+  // цену по котировке MOEX, баланс, портфель — в транзакции и с журналом в БД.
+  // Клиент присылает тикер/кол-во, но не цену и не итог.
+  const tradeAction = async (stock, qty = 1, side = 'buy') => {
+    const ticker = String(stock?.ticker || '').toUpperCase();
+    const count = Math.max(1, Math.floor(Number(qty) || 1));
+    const unit = Number(stock?.priceExact ?? stock?.price) || 0;
+    try {
+      const r = side === 'sell' ? await sellShares(ticker, count) : await buyShares(ticker, count);
+      if (r?.economy) applyEconomy(r.economy);
+      syncOutfits();
+      return { ok: true, economy: r?.economy || null, price: r?.price ?? unit, qty: r?.qty ?? count };
+    } catch (e) {
+      // Аккаунты выключены на сервере (нет БД/JWT) — режим локальной разработки:
+      // считаем в IndexedDB, чтобы игра оставалась работоспособной.
+      if (e?.code === 'ACCOUNTS_DISABLED' || e?.status === 503) {
+        if (side === 'sell') sellStock(stock, unit, count);
+        else executeTradeAction(stock, unit, count);
+        syncOutfits();
+        return { ok: true, local: true, price: unit, qty: count };
+      }
+      return { ok: false, code: e?.code || 'TRADE_FAILED', message: e?.message || 'Не удалось выполнить сделку.' };
+    }
   };
   const updateAvatar = (base64) => updateAvatarAction(base64);
 
@@ -209,8 +253,8 @@ export default function App() {
                       <Route path="/" element={<Dashboard userData={userData} onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} />} />
                       <Route path="/portfolio" element={<Portfolio userData={userData} />} />
                       <Route path="/market" element={<Market onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} userData={userData} activeOutfit={userData?.activeOutfit} />} />
-                      <Route path="/buy/:ticker" element={<TradePage executeTrade={executeTrade} sellStock={sellStock} userData={userData} trackEvent={trackEvent} />} />
-                      <Route path="/sell/:ticker" element={<TradePage executeTrade={executeTrade} sellStock={sellStock} userData={userData} trackEvent={trackEvent} />} />
+                      <Route path="/buy/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
+                      <Route path="/sell/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
                       <Route path="/wardrobe" element={<Wardrobe />} />
                       <Route path="/profile" element={<Profile userData={userData} updateAvatar={updateAvatar} />} />
                       <Route path="/settings" element={<SettingsPage userData={userData} />} />
@@ -230,7 +274,7 @@ export default function App() {
                 {isChatOpen && (
                   <ErrorBoundary>
                     <Suspense fallback={null}>
-                      <ChatModal onClose={() => setIsChatOpen(false)} userData={userData} executeTrade={executeTrade} trackEvent={trackEvent} />
+                      <ChatModal onClose={() => setIsChatOpen(false)} userData={userData} onTrade={tradeAction} trackEvent={trackEvent} />
                     </Suspense>
                   </ErrorBoundary>
                 )}

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown } from 'lucide-react';
 import { createChart, CandlestickSeries } from 'lightweight-charts';
 import { fmtPrice, fmtChange } from '../utils/format';
+import { holdingQty } from '../utils/portfolio';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import { fetchQuotes } from '../api/invest/quotes';
@@ -195,12 +196,12 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         {portfolioUnlocked ? (
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
             <p className="text-xs text-gray-500 mb-1">У меня в портфеле</p>
-            {userData?.portfolioStocks?.some(s => s.ticker === stock.ticker) ? (
+            {holdingQty(userData?.portfolioStocks, stock.ticker) > 0 ? (
               <>
                 <p className="text-lg font-bold text-gray-900 dark:text-white">
-                  {userData.portfolioStocks.filter(s => s.ticker === stock.ticker).length} акций
+                  {holdingQty(userData.portfolioStocks, stock.ticker)} шт.
                 </p>
-                <p className="text-sm text-green-500">Стоимость: {fmtPrice(stock.price * userData.portfolioStocks.filter(s => s.ticker === stock.ticker).length)}</p>
+                <p className="text-sm text-green-500">Стоимость: {fmtPrice(stock.price * holdingQty(userData.portfolioStocks, stock.ticker))}</p>
               </>
             ) : (
               <p className="text-sm text-gray-500">У меня в портфеле нет акций</p>

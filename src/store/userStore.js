@@ -19,6 +19,13 @@ import { initialOutfits, computeUnlocked } from '../data/outfits';
 const ANALYTICS_LIMIT = 50;
 const STORAGE_KEY = 't-start-data';
 
+// Экономические поля: их считает ТОЛЬКО сервер. Клиент хранит их как кэш и НЕ
+// отправляет обратно в PUT /api/state — сервер ответит 403 FORBIDDEN_FIELD.
+export const ECONOMY_FIELDS = [
+  'balance', 'portfolio', 'portfolioStocks', 'deals', 'profitability',
+  'realizedPnl', 'investedTotal', 'unlockedOutfits',
+];
+
 // ---------- Безопасное хранилище на основе IndexedDB ----------
 // Оборачиваем idb-keyval: если браузер/режим не поддерживает IndexedDB —
 // тихо откатываемся (данные просто не переживут перезагрузку, но UI живёт).
@@ -70,6 +77,9 @@ function normalizeUserData(data) {
     daysStreak: Number(data.daysStreak) || 0,
     lastStreakDate: typeof data.lastStreakDate === 'string' ? data.lastStreakDate : null,
     profitability: Number(data.profitability) || 0,
+    // Реализованный/вложенный результат считает сервер; храним как кэш для UI.
+    realizedPnl: Number(data.realizedPnl) || 0,
+    investedTotal: Number(data.investedTotal) || 0,
     analytics: capAnalytics(data.analytics),
     portfolioStocks: Array.isArray(data.portfolioStocks) ? data.portfolioStocks : [],
     chaptersDone: Array.isArray(data.chaptersDone) ? data.chaptersDone : [],
@@ -161,6 +171,8 @@ export const useUserStore = create(
               daysStreak: 0,
               lastStreakDate: null,
               profitability: 0,
+              realizedPnl: 0,
+              investedTotal: 0,
               analytics: [],
               portfolioStocks: [],
               chaptersDone: [],
@@ -188,46 +200,84 @@ export const useUserStore = create(
           };
         }),
 
-      // ---------- сделки ----------
-      executeTrade: (stock, price) =>
+      // ---------- сделки (локальный кэш) ----------
+      // ВНИМАНИЕ: деньги считает СЕРВЕР (/api/trade). Эти экшены нужны только в режиме
+      // без аккаунтов (локальная разработка) и для мгновенного отклика UI.
+      // Портфель: одна строка на тикер, price — средняя цена покупки за штуку.
+      executeTrade: (stock, unitPrice, qty = 1) =>
         set((s) => {
           if (!s.userData) return s;
-          if (s.userData.balance < price) return s;
+          const count = Math.max(1, Math.floor(Number(qty) || 1));
+          const unit = Math.max(0, Number(unitPrice) || 0);
+          const cost = unit * count;
+          const balance = Number(s.userData.balance) || 0;
+          if (balance < cost) return s;
+          const list = Array.isArray(s.userData.portfolioStocks)
+            ? s.userData.portfolioStocks.map((p) => ({ ...p }))
+            : [];
+          const idx = list.findIndex((p) => p.ticker === stock.ticker);
+          if (idx >= 0) {
+            const row = list[idx];
+            const have = Math.max(1, Math.floor(Number(row.qty) || 1));
+            const total = have + count;
+            row.price = Math.round(((Number(row.price) || 0) * have + cost) / total);
+            row.qty = total;
+          } else {
+            list.push({ ticker: stock.ticker, name: stock.name || stock.ticker, price: unit, qty: count });
+          }
+          const portfolio = list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
           return {
             userData: {
               ...s.userData,
-              balance: s.userData.balance - price,
-              portfolio: s.userData.portfolio + price,
-              deals: s.userData.deals + 1,
-              portfolioStocks: [...s.userData.portfolioStocks, { ...stock, price }],
+              balance: balance - cost,
+              portfolio,
+              investedTotal: (Number(s.userData.investedTotal) || 0) + cost,
+              deals: (Number(s.userData.deals) || 0) + 1,
+              portfolioStocks: list,
               analytics: capAnalytics([
                 ...(s.userData.analytics || []),
-                { time: new Date().toLocaleTimeString(), event: `Куплена акция ${stock.ticker}` },
+                { time: new Date().toLocaleTimeString(), event: `Куплена акция ${stock.ticker} x${count}` },
               ]),
             },
           };
         }),
 
       // ---------- профиль / главы / счёт ----------
-      // Продажа: убираем одну единицу бумаги (по цене покупки), возвращаем деньги в баланс.
-      sellStock: (stock, price) =>
+      // Продажа: списываем qty штук по рыночной цене (unitPrice), результат — realizedPnl.
+      sellStock: (stock, unitPrice, qty = 1) =>
         set((s) => {
           if (!s.userData) return s;
-          const list = Array.isArray(s.userData.portfolioStocks) ? [...s.userData.portfolioStocks] : [];
+          const count = Math.max(1, Math.floor(Number(qty) || 1));
+          const list = Array.isArray(s.userData.portfolioStocks)
+            ? s.userData.portfolioStocks.map((p) => ({ ...p }))
+            : [];
           const idx = list.findIndex((p) => p.ticker === stock.ticker);
           if (idx === -1) return s;
-          const soldPrice = Number(price) || Number(list[idx].price) || 0;
-          list.splice(idx, 1);
+          const row = list[idx];
+          const have = Math.max(1, Math.floor(Number(row.qty) || 1));
+          const sold = Math.min(count, have);
+          if (sold <= 0) return s;
+          const unit = Number(unitPrice) || Number(row.price) || 0;
+          const proceeds = unit * sold;
+          const costBasis = (Number(row.price) || 0) * sold;
+          row.qty = have - sold;
+          if (row.qty <= 0) list.splice(idx, 1);
+          const portfolio = list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
+          const investedTotal = Math.max(0, Math.round((Number(s.userData.investedTotal) || 0) - costBasis));
+          const realizedPnl = Math.round((Number(s.userData.realizedPnl) || 0) + proceeds - costBasis);
           return {
             userData: {
               ...s.userData,
-              balance: (Number(s.userData.balance) || 0) + soldPrice,
-              portfolio: Math.max(0, (Number(s.userData.portfolio) || 0) - soldPrice),
+              balance: (Number(s.userData.balance) || 0) + proceeds,
+              portfolio,
+              investedTotal,
+              realizedPnl,
+              profitability: investedTotal > 0 ? Number(((realizedPnl / investedTotal) * 100).toFixed(2)) : 0,
               deals: (Number(s.userData.deals) || 0) + 1,
               portfolioStocks: list,
               analytics: capAnalytics([
                 ...(s.userData.analytics || []),
-                { time: new Date().toLocaleTimeString(), event: `Продана акция ${stock.ticker}` },
+                { time: new Date().toLocaleTimeString(), event: `Продана акция ${stock.ticker} x${sold}` },
               ]),
             },
           };
@@ -235,6 +285,18 @@ export const useUserStore = create(
 
       updateAvatar: (base64) =>
         set((s) => (s.userData ? { userData: { ...s.userData, avatar: base64 } } : s)),
+
+      // Применить экономический срез, посчитанный сервером (/api/trade, /api/deposit, /api/state).
+      // Клиент не «придумывает» баланс — он только кэширует серверную правду.
+      applyEconomy: (economy) =>
+        set((s) => {
+          if (!s.userData || !economy || typeof economy !== 'object') return s;
+          const next = { ...s.userData };
+          for (const key of ECONOMY_FIELDS) {
+            if (economy[key] !== undefined) next[key] = economy[key];
+          }
+          return { userData: next };
+        }),
 
       setBalance: (balance) =>
         set((s) => (s.userData ? { userData: { ...s.userData, balance } } : s)),

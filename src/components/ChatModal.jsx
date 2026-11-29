@@ -1,5 +1,5 @@
 // ChatModal — ТОЛЬКО рендер. Логика в hooks/useChat.js, части UI — в components/chat/*.
-// Открытие чата: App.jsx прокидывает onClose/userData/executeTrade/trackEvent.
+// Открытие чата: App.jsx прокидывает onClose/userData/onTrade/trackEvent.
 import { useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Send } from 'lucide-react';
@@ -8,14 +8,14 @@ import MessageBubble from './chat/MessageBubble';
 import ThinkingBubble from './chat/ThinkingBubble';
 import { useChat } from '../hooks/useChat';
 
-export default function ChatModal({ onClose, userData, executeTrade, trackEvent }) {
+export default function ChatModal({ onClose, userData, executeTrade, onTrade, trackEvent }) {
   const [input, setInput] = useState('');
   const messagesEndRef = useRef(null);
 
   const {
     activeOutfit, messages, isThinking, suggestedStocks, stockCards,
     sendMessage, selectStock, confirmTrade, confirmOrder, dismissOrder, cancelStock,
-  } = useChat({ userData, executeTrade, trackEvent, open: true });
+  } = useChat({ userData, executeTrade, onTrade, trackEvent, open: true });
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });

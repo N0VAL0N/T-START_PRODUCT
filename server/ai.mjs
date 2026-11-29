@@ -1,7 +1,7 @@
 import { httpJson } from './utils.mjs';
 import { sanitizeLots } from './validators.mjs';
 
-export function createAI({ config, invest }) {
+export function createAI({ config, invest, orders = null }) {
   const AI_URL = config.AI_URL;
   const AI_KEY = config.AI_KEY;
   const MODEL = config.MODEL;
@@ -66,7 +66,7 @@ export function createAI({ config, invest }) {
     return ((msg?.content ?? '').trim() || (msg?.reasoning_content ?? '').trim());
   }
 
-  async function handleChat({ history = [], userContext = {} }) {
+  async function handleChat({ history = [], userContext = {}, ownerKey = null }) {
     const balance = Number(userContext?.balance);
     if (!AI_KEY || AI_KEY.startsWith('your-')) {
       return { text: 'ИИ временно недоступен (нет ключей на сервере). Попробуй позже.', metadata: [] };
@@ -109,8 +109,17 @@ export function createAI({ config, invest }) {
         notes.push(`На ${share.ticker} не хватает: ${lots} лот(а) ~${estCost} ₽, а у тебя ${balance} ₽.`);
         continue;
       }
-      const order = await prepareOrder({ ticker: share.ticker, lots, direction: action === 'buy' ? 'BUY' : 'SELL' });
-      prepared.push({ id: order.id, action, ticker: order.ticker, lots: order.lots, lot: share.lot, quantity: order.quantity, price: quote.price, priceExact: quote.priceExact, estCost, direction: order.direction });
+      // Реальная заявка (id выдаёт сервер) — раньше здесь возвращалась заглушка
+      // 'PO-0000', из-за чего подтверждение из чата всегда падало с ORDER_NOT_FOUND.
+      if (!orders) { notes.push('Оформление заявок сейчас недоступно.'); continue; }
+      let order;
+      try {
+        order = await orders.prepareOrder({ ticker: share.ticker, lots, direction: action === 'buy' ? 'BUY' : 'SELL', ownerKey });
+      } catch (e) {
+        notes.push(e?.message === 'NO_PRICE' ? `По ${share.ticker} сейчас нет цены.` : 'Не удалось подготовить заявку.');
+        continue;
+      }
+      prepared.push({ id: order.id, action, ticker: order.ticker, lots: order.lots, lot: share.lot, quantity: order.quantity, price: quote.price, priceExact: quote.priceExact, estCost: order.estCost, direction: order.direction });
     }
 
     if (prepared.length) {
@@ -127,15 +136,6 @@ export function createAI({ config, invest }) {
 
     const reason = notes.length ? notes.join(' ') : 'Не получилось подготовить заявку.';
     return { text: `${cleanText ? cleanText + '\n\n' : ''}${reason}`, metadata: [] };
-  }
-
-  // Вспомогательная функция для orders
-  async function prepareOrder({ ticker, lots, direction }) {
-    return invest.resolveTradeableShare(ticker).then(() => {
-      // В реальности здесь вызов orders.prepareOrder, но чтобы не было циклической зависимости,
-      // мы импортируем orders снаружи. Пока используем заглушку.
-      return { id: 'PO-0000', ticker, lots, direction };
-    });
   }
 
   return { handleChat };

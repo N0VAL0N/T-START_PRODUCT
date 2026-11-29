@@ -3,6 +3,15 @@ import { FlaskConical, Rocket, Check, Loader2, AlertTriangle, KeyRound } from 'l
 import SettingsModal from './SettingsModal';
 import { requestAccountMode } from '../api/auth';
 
+// Кружок выбора режима — вынесен из компонента, чтобы не создавать компонент в рендере.
+function Card({ active }) {
+  return (
+    <span className={`shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center ${active ? 'border-yellow-500 bg-yellow-500 text-black' : 'border-gray-300 dark:border-gray-600'}`}>
+      {active && <Check size={12} />}
+    </span>
+  );
+}
+
 // Модалка выбора режима счёта: SANDBOX (демо) или REAL (реальный портфель).
 // REAL включается ТОЛЬКО по ключу доступа, заданному в ENV на сервере.
 // onChange(mode, cardMask) вызывается после успешной смены режима.
@@ -45,12 +54,6 @@ export default function AccountModeModal({ open, currentMode, onChange, onClose 
       setLoading(false);
     }
   };
-
-  const Card = ({ active }) => (
-    <span className={`shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center ${active ? 'border-yellow-500 bg-yellow-500 text-black' : 'border-gray-300 dark:border-gray-600'}`}>
-      {active && <Check size={12} />}
-    </span>
-  );
 
   return (
     <SettingsModal title="Режим счёта" onClose={onClose}>

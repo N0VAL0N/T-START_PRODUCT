@@ -60,8 +60,10 @@ export default function Tournament({ userData, updateUserData, trackEvent }) {
     for (const s of stocks) {
       const ch = byTicker[s.ticker]?.change;
       if (ch != null) {
-        weighted += ch * (s.price || 1);
-        wsum += (s.price || 1);
+        // Вес — вложенная сумма: цена покупки × количество штук.
+        const w = (Number(s.price) || 1) * (Number(s.qty) || 1);
+        weighted += ch * w;
+        wsum += w;
       }
     }
     return wsum > 0 ? Number((weighted / wsum).toFixed(2)) : 0;

@@ -13,6 +13,8 @@ import { sanitizeHistory, fromQ } from './utils.mjs';
 import { sanitizeTicker, sanitizeLots, sanitizeDirection } from './validators.mjs';
 import { initDb } from './db.mjs';
 import { createAccounts } from './accounts.mjs';
+import { apiError, toHttpError } from './errors.mjs';
+import { createLimiter, clientIp } from './ratelimit.mjs';
 
 import { buildSessionCookie, buildClearCookie, parseCookies } from './auth.mjs';
 
@@ -20,6 +22,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
 const config = createConfig(root);
+const IS_DEV = process.env.NODE_ENV !== 'production';
 // Cookie с флагом Secure на проде (Vercel/HTTPS) и без — на localhost.
 // На Vercel запросы всегда https; локально TSTART_PORT на http.
 const IS_SECURE = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' || !!process.env.TSTART_HTTPS;
@@ -32,21 +35,87 @@ const serveStatic = createStatic(root);
 
 // --- Аккаунты (Vercel Postgres / Neon) ---
 initDb(config);
-const accounts = createAccounts({ config });
+// invest передаём как источник цен для серверных сделок (клиентскую цену не доверяем).
+const accounts = createAccounts({ config, invest });
 if (!accounts.enabled) {
   console.log('[accounts] выключены (нет DATABASE_URL и/или JWT_SECRET) — фичи аккаунтов недоступны.');
+}
+
+// --- Защита от флуда/перебора ---
+// Логин/регистрация: 10 попыток в минуту с одного IP (перебор пароля).
+const authLimiter = createLimiter({ windowMs: 60_000, max: 10 });
+// ИИ-чат: 20 сообщений в минуту (платный ключ + внешние квоты).
+const chatLimiter = createLimiter({ windowMs: 60_000, max: 20 });
+// Деньги: сделки/пополнения — 30 операций в минуту.
+const moneyLimiter = createLimiter({ windowMs: 60_000, max: 30 });
+
+/** true — запрос отклонён (ответ уже отправлен). */
+function tooMany(res, limiter, key) {
+  const r = limiter.hit(key);
+  if (r.ok) return false;
+  send(res, 429, {
+    error: 'RATE_LIMITED',
+    message: `Слишком много запросов. Повтори через ${r.retryAfter} с.`,
+  }, { 'Retry-After': String(r.retryAfter) });
+  return true;
 }
 
 function send(res, status, obj, extraHeaders = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...extraHeaders });
   res.end(JSON.stringify(obj));
 }
-function readBody(req) {
-  return new Promise((resolve) => {
-    let data = '';
-    req.on('data', c => data += c);
-    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
+
+// Ограничение размера тела: без него один запрос мог прислать сотни МБ JSON
+// и съесть память процесса (state/analytics принимают массивы).
+const MAX_BODY_BYTES = 128 * 1024;
+
+function readBody(req, limit = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(apiError('PAYLOAD_TOO_LARGE', 'Слишком большой запрос.', 413));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { resolve({}); }
+    });
+    req.on('error', () => resolve({}));
   });
+}
+
+/** Общий демо-счёт из env не принадлежит никому конкретному — его не «застолбляем». */
+function isSharedAccount(accountId) {
+  return Boolean(invest.fixedAccountId) && accountId === invest.fixedAccountId;
+}
+
+/**
+ * Проверка владения счётом песочницы (защита от IDOR).
+ * Возвращает ключ пользователя или null (ответ уже отправлен).
+ */
+async function requireAccountOwner(req, res, accountId) {
+  const key = await getUserKey(req);
+  if (!key) {
+    send(res, 401, { error: 'NO_IDENTITY', message: 'Не удалось определить клиента.' });
+    return null;
+  }
+  if (!accountId) {
+    send(res, 400, { error: 'NO_ACCOUNT', message: 'Не передан accountId.' });
+    return null;
+  }
+  if (isSharedAccount(accountId)) return key;
+  const owned = await accounts.ownsSandboxAccount(key, accountId);
+  if (!owned) {
+    send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Этот счёт недоступен.' });
+    return null;
+  }
+  return key;
 }
 
 // Ключ «владельца» песочницы: id залогиненного пользователя, иначе стабильный
@@ -86,6 +155,8 @@ async function handler(req, res) {
 
     // ---------- Аккаунты ----------
     if (path === '/api/auth/register' && req.method === 'POST') {
+      const ip = clientIp(req);
+      if (tooMany(res, authLimiter, `reg:${ip}`)) return;
       const body = await readBody(req);
       const r = await accounts.register({ username: body.username, password: body.password });
       if (r.setSession) {
@@ -96,9 +167,13 @@ async function handler(req, res) {
     }
 
     if (path === '/api/auth/login' && req.method === 'POST') {
+      const ip = clientIp(req);
+      if (tooMany(res, authLimiter, `login:${ip}`)) return;
       const body = await readBody(req);
       const r = await accounts.login({ username: body.username, password: body.password });
       if (r.setSession) {
+        // Успешный вход обнуляет счётчик неудач этого IP.
+        authLimiter.reset(`login:${ip}`);
         const cookie = buildSessionCookie(accounts.issueToken(r.setSession), { secure: IS_SECURE });
         return send(res, r.status, r.body, { 'Set-Cookie': cookie });
       }
@@ -122,7 +197,18 @@ async function handler(req, res) {
       return send(res, r.status, r.body);
     }
 
-    if (path === '/api/invest/account' && req.method === 'POST') {
+    // ---------- Сделки: единственный путь изменения денег на сервере ----------
+    // /api/trade/buy | /api/trade/sell (или /api/trade с side в теле).
+    if ((path === '/api/trade' || path === '/api/trade/buy' || path === '/api/trade/sell') && req.method === 'POST') {
+      if (tooMany(res, moneyLimiter, `trade:${clientIp(req)}`)) return;
+      const body = await readBody(req);
+      const side = path.endsWith('/sell') ? 'sell' : path.endsWith('/buy') ? 'buy' : body?.side;
+      const r = await accounts.applyTrade(req, { ticker: body?.ticker, qty: body?.qty, side });
+      return send(res, r.status, r.body);
+    }
+
+    // /api/invest/open — старый путь, который уже вызывает клиент (services/invest.js).
+    if ((path === '/api/invest/account' || path === '/api/invest/open') && req.method === 'POST') {
       // Ключ пользователя; если аноним без cookie — выдаём стабильный clientId.
       let userKey = await getUserKey(req);
       let extraHeaders = {};
@@ -133,12 +219,29 @@ async function handler(req, res) {
         extraHeaders = { 'Set-Cookie': `tstart_cid=${cid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 365}${secure}` };
       }
       const accountId = await invest.openSandbox(userKey);
+      // Застолбляем счёт за этим ключом: дальше пользоваться им сможет только он.
+      if (!isSharedAccount(accountId)) {
+        const claimed = await accounts.claimSandboxAccount(userKey, accountId);
+        if (!claimed) {
+          return send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Счёт уже привязан к другому пользователю.' }, extraHeaders);
+        }
+      }
+      // Для залогиненного профиля дополнительно запоминаем счёт в его состоянии.
+      const me = await accounts.currentUser(req);
+      if (me) await accounts.bindSandboxAccount(req, accountId);
       return send(res, 200, { accountId }, extraHeaders);
     }
 
     if (path === '/api/invest/accounts') {
-      const accounts = await invest.listSandboxAccounts();
-      return send(res, 200, { accounts });
+      // Отдаём только свои счета: полный список брокера — это утечка чужих accountId.
+      const key = await getUserKey(req);
+      const owned = new Set(await accounts.listOwnedAccounts(key));
+      const brokerAccounts = await invest.listSandboxAccounts();
+      const list = (Array.isArray(brokerAccounts) ? brokerAccounts : []).filter((a) => {
+        const id = typeof a === 'string' ? a : (a?.id || a?.accountId);
+        return Boolean(id) && (isSharedAccount(id) || owned.has(id));
+      });
+      return send(res, 200, { accounts: list });
     }
 
     if (path === '/api/instruments' || path === '/api/quotes' || path === '/api/invest/quotes') {
@@ -158,30 +261,43 @@ async function handler(req, res) {
       return send(res, 200, { quotes });
     }
 
-    if (path === '/api/shares') {
-      const all = await invest.getAllShares();
-      return send(res, 200, { count: all.length, shares: all.map(s => ({ ticker: s.ticker, name: s.name, lot: s.lot, classCode: s.classCode })) });
-    }
-
     if (path === '/api/ai/chat' && req.method === 'POST') {
+      if (tooMany(res, chatLimiter, `chat:${clientIp(req)}`)) return;
       const body = await readBody(req);
-      const result = await ai.handleChat({ ...body, history: sanitizeHistory(body?.history) });
+      // ownerKey — чтобы подготовленная в чате заявка принадлежала этому клиенту.
+      const ownerKey = await getUserKey(req);
+      const result = await ai.handleChat({ ...body, history: sanitizeHistory(body?.history), ownerKey });
       return send(res, 200, result);
     }
 
     if (path === '/api/invest/payin' && req.method === 'POST') {
       const { accountId, rub } = await readBody(req);
+      // Пополнять брокерский счёт можно только свой.
+      const key = await requireAccountOwner(req, res, accountId);
+      if (!key) return;
       const r = await invest.sandboxPayIn(accountId, rub);
       return send(res, 200, r);
     }
 
     if (path === '/api/deposit/limit') {
-      const userId = url.searchParams.get('userId') || 'anon';
-      return send(res, 200, deposit.getDepositStatus(userId));
+      // Источник правды — журнал пополнений в БД. Без аккаунтов (локальная разработка) —
+      // прежний лимит в памяти процесса.
+      if (!accounts.enabled) {
+        const userId = url.searchParams.get('userId') || 'anon';
+        return send(res, 200, deposit.getDepositStatus(userId));
+      }
+      const r = await accounts.depositStatus(req);
+      return send(res, r.status, r.body);
     }
 
     if (path === '/api/deposit' && req.method === 'POST') {
+      if (tooMany(res, moneyLimiter, `deposit:${clientIp(req)}`)) return;
       const body = await readBody(req);
+      if (accounts.enabled) {
+        // Начисление на баланс + проверка дневного лимита — в одной транзакции.
+        const r = await accounts.applyDeposit(req, { amount: body?.amount });
+        return send(res, r.status, r.body);
+      }
       const userId = body?.userId || 'anon';
       const amount = Math.round(Number(body?.amount) || 0);
       if (amount <= 0) return send(res, 400, { ok: false, error: 'BAD_AMOUNT', ...deposit.getDepositStatus(userId) });
@@ -198,11 +314,14 @@ async function handler(req, res) {
 
     if (path === '/api/invest/portfolio' && req.method === 'POST') {
       const { accountId } = await readBody(req);
+      const key = await requireAccountOwner(req, res, accountId);
+      if (!key) return;
       const p = await invest.getPortfolio(accountId);
       return send(res, 200, p);
     }
 
     if (path === '/api/invest/order' && req.method === 'POST') {
+      if (tooMany(res, moneyLimiter, `order:${clientIp(req)}`)) return;
       const body = await readBody(req);
       let ticker, lots, direction;
       try {
@@ -213,40 +332,70 @@ async function handler(req, res) {
         return send(res, 400, { executed: false, error: e.message });
       }
       const { accountId, confirm = true } = body;
-      if (!confirm) {
-        const order = await orders.prepareOrder({ ticker, lots, direction });
-        return send(res, 200, { executed: false, pending: `${order.id} ${order.ticker} ${order.lots} лот(а) к ${direction === 'SELL' ? 'продаже' : 'покупке'}`, orderId: order.id, ticker: order.ticker, order });
+      const ownerKey = await getUserKey(req);
+      try {
+        if (!confirm) {
+          const order = await orders.prepareOrder({ ticker, lots, direction, ownerKey });
+          return send(res, 200, { executed: false, pending: `${order.id} ${order.ticker} ${order.lots} лот(а) к ${direction === 'SELL' ? 'продаже' : 'покупке'}`, orderId: order.id, ticker: order.ticker, order });
+        }
+        if (!accountId) return send(res, 400, { executed: false, error: 'NO_ACCOUNT' });
+        const key = await requireAccountOwner(req, res, accountId);
+        if (!key) return;
+        const order = await orders.prepareOrder({ ticker, lots, direction, ownerKey: key });
+        const result = await orders.confirmOrder(accountId, order.id, key);
+        return send(res, 200, result);
+      } catch (e) {
+        const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
+        return send(res, status, { executed: false, ...err });
       }
-      if (!accountId) return send(res, 400, { executed: false, error: 'NO_ACCOUNT' });
-      const order = await orders.prepareOrder({ ticker, lots, direction });
-      const result = await orders.confirmOrder(accountId, order.id);
-      return send(res, 200, result);
     }
 
     if (path === '/api/invest/confirm' && req.method === 'POST') {
       const { accountId, orderId } = await readBody(req);
-      if (!accountId) return send(res, 400, { executed: false, error: 'NO_ACCOUNT' });
-      const result = await orders.confirmOrder(accountId, orderId);
-      return send(res, 200, result);
+      const key = await requireAccountOwner(req, res, accountId);
+      if (!key) return;
+      try {
+        const result = await orders.confirmOrder(accountId, orderId, key);
+        return send(res, 200, result);
+      } catch (e) {
+        const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
+        return send(res, status, { executed: false, ...err });
+      }
     }
 
     if (path === '/api/invest/queue' && req.method === 'POST') {
-      const { order } = await readBody(req);
-      return send(res, 200, { order: orders.queueOrder(order) });
+      const { order, orderId } = await readBody(req);
+      const key = await getUserKey(req);
+      try {
+        // Приоритет — серверная заявка по id: объект из тела клиент мог подделать.
+        const q = orderId ? orders.queueFromPending(orderId, key) : orders.queueOrder(order, key);
+        return send(res, 200, { order: q });
+      } catch (e) {
+        const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
+        return send(res, status, err);
+      }
     }
 
     if (path === '/api/invest/cancel' && req.method === 'POST') {
       const { orderId } = await readBody(req);
-      return send(res, 200, orders.cancelOrder(orderId));
+      const key = await getUserKey(req);
+      try {
+        return send(res, 200, orders.cancelOrder(orderId, key));
+      } catch (e) {
+        const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
+        return send(res, status, err);
+      }
     }
 
     if (path === '/api/pending') {
-      return send(res, 200, { pending: [...orders.pendingOrders.values()], queued: [...orders.queuedOrders.values()] });
+      const key = await getUserKey(req);
+      return send(res, 200, orders.list(key));
     }
 
     if (path === '/api/pending/retry' && req.method === 'POST') {
-      const results = await orders.retryQueued();
-      return send(res, 200, { results, queued: [...orders.queuedOrders.values()] });
+      const key = await getUserKey(req);
+      const results = await orders.retryQueued(key);
+      return send(res, 200, { results, queued: orders.list(key).queued });
     }
 
     if (path === '/api/mcp' && req.method === 'POST') {
@@ -273,18 +422,15 @@ async function handler(req, res) {
     // Обновленный эндпоинт для списка акций (только торгуемые)
     if (path === '/api/shares') {
       const all = await invest.getTradableShares();
-      return send(res, 200, {
-        count: all.length,
-        shares: all.map(s => ({ ticker: s.ticker, name: s.name, lot: s.lot, classCode: s.classCode })),
-      });
+      return send(res, 200, { count: all.length, shares: all.map(s => ({ ticker: s.ticker, name: s.name, lot: s.lot, classCode: s.classCode })) });
     }
-
     if (!path.startsWith('/api/') && serveStatic(path, res)) return;
 
     return send(res, 404, { error: 'NOT_FOUND', path });
   } catch (e) {
-    console.error('[api error]', path, e.message);
-    return send(res, 500, { error: e.message });
+    const { status, body } = toHttpError(e, { isDev: IS_DEV });
+    console.error('[api error]', path, e?.code || e?.message);
+    return send(res, status, body);
   }
 
 }

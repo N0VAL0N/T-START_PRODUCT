@@ -4,6 +4,7 @@ import { ArrowLeft, TrendingUp, TrendingDown, Plus, Loader2, Briefcase } from 'l
 import { fmtPrice, fmtChange } from '../utils/format';
 import RiskPill from '../components/ui/RiskPill';
 import { useQuotes } from '../hooks/useQuotes';
+import { aggregateHoldings } from '../utils/portfolio';
 
 // Страница портфеля: все бумаги пользователя с живыми ценами и действиями.
 export default function Portfolio({ userData }) {
@@ -16,17 +17,9 @@ export default function Portfolio({ userData }) {
   );
   const { byTicker, loading } = useQuotes(tickers);
 
-  // Агрегируем по тикеру (одна запись = одна покупка, но на всякий случай группируем).
-  const rows = useMemo(() => {
-    const map = new Map();
-    for (const s of stocks) {
-      const cur = map.get(s.ticker) || { ...s, count: 0, invested: 0 };
-      cur.count += 1;
-      cur.invested += Number(s.price) || 0;
-      map.set(s.ticker, cur);
-    }
-    return [...map.values()];
-  }, [stocks]);
+  // Агрегируем по тикеру: сервер хранит одну строку на бумагу с qty,
+  // но старые данные (строка = 1 шт.) тоже поддерживаем.
+  const rows = useMemo(() => aggregateHoldings(stocks), [stocks]);
 
   const { value, change } = useMemo(() => {
     let v = 0;
@@ -34,11 +27,11 @@ export default function Portfolio({ userData }) {
     let weight = 0;
     for (const r of rows) {
       const q = byTicker[r.ticker];
-      const price = q?.priceExact ?? r.price;
-      v += (Number(price) || 0) * r.count;
+      const price = q?.priceExact ?? r.avgPrice;
+      v += (Number(price) || 0) * r.qty;
       if (q?.change != null) {
-        weighted += q.change * (Number(price) || 1);
-        weight += (Number(price) || 1);
+        weighted += q.change * (Number(price) || 1) * r.qty;
+        weight += (Number(price) || 1) * r.qty;
       }
     }
     return { value: Math.round(v), change: weight > 0 ? Number((weighted / weight).toFixed(2)) : 0 };
@@ -83,9 +76,9 @@ export default function Portfolio({ userData }) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
           {rows.map((r) => {
             const q = byTicker[r.ticker];
-            const price = q?.priceExact ?? r.price;
+            const price = q?.priceExact ?? r.avgPrice;
             const ch = q?.change;
-            const total = (Number(price) || 0) * r.count;
+            const total = (Number(price) || 0) * r.qty;
             return (
               <div key={r.ticker} className="p-4 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800">
                 <div className="flex items-center justify-between gap-3">
@@ -98,7 +91,7 @@ export default function Portfolio({ userData }) {
                         {r.ticker}
                         <span className="ml-2 text-xs font-normal text-gray-500 truncate">{r.name}</span>
                       </p>
-                      <p className="text-xs text-gray-500">{r.count} шт · {fmtPrice(price)}</p>
+                      <p className="text-xs text-gray-500">{r.qty} шт · ср. {fmtPrice(r.avgPrice)}</p>
                     </div>
                   </div>
                   <div className="text-right shrink-0">

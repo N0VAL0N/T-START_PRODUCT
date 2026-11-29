@@ -5,24 +5,39 @@
 //
 // Формат cookie: tstart_session=<jwt>; HttpOnly; SameSite=Lax; Path=/; [Secure]
 
-import { randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual, createHmac } from 'node:crypto';
 
 const COOKIE_NAME = 'tstart_session';
 const SESSION_TTL_SEC = 60 * 60 * 24 * 30; // 30 дней
 
 // ---------- Пароль ----------
-export function hashPassword(password) {
+// scrypt — асинхронный (пул потоков Node). Sync-версия блокировала event loop
+// на ~100 мс на каждый вход/регистрацию: десяток параллельных логинов = простой
+// всего сервера. Параметры заданы явно, чтобы не зависеть от дефолтов Node.
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_OPTS = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+function scryptAsync(password, salt, keylen = SCRYPT_KEYLEN) {
+  return new Promise((resolve, reject) => {
+    scrypt(String(password), String(salt), keylen, SCRYPT_OPTS, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
+export async function hashPassword(password) {
   const salt = randomBytes(16).toString('hex');
-  const hash = scryptSync(password, salt, 64).toString('hex');
+  const hash = (await scryptAsync(password, salt)).toString('hex');
   return `scrypt:${salt}:${hash}`;
 }
 
-export function verifyPassword(password, stored) {
+export async function verifyPassword(password, stored) {
   try {
     const [algo, salt, hash] = String(stored).split(':');
     if (algo !== 'scrypt' || !salt || !hash) return false;
-    const derived = scryptSync(password, salt, 64);
     const expected = Buffer.from(hash, 'hex');
+    const derived = await scryptAsync(password, salt, expected.length || SCRYPT_KEYLEN);
     return derived.length === expected.length && timingSafeEqual(derived, expected);
   } catch {
     return false;

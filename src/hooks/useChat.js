@@ -16,7 +16,12 @@ const nextMsgId = () => `${Date.now()}-${__msgSeq++}`;
 
 const WANTS_STOCKS_RE = /куп|рубл|акци|вложить|лот/i;
 
-export function useChat({ userData, executeTrade, trackEvent, open = true }) {
+export function useChat({ userData, executeTrade, onTrade, trackEvent, open = true }) {
+  // Единая точка сделки — App.tradeAction, который ходит в серверный /api/trade.
+  // executeTrade оставлен для обратной совместимости (только покупка).
+  const runTrade = onTrade || ((stock, qty = 1, side = 'buy') =>
+    (side === 'sell' ? Promise.resolve({ ok: false, message: 'Продажа недоступна.' })
+      : executeTrade?.(stock, stock?.price, qty)));
   const activeOutfit = useUserStore((s) => s.userData?.activeOutfit);
   const [messages, setMessages] = useState([
     { id: 1, sender: 'ai', type: 'text', text: 'Привет! Я **Ти-Стартик**. Помогу разобраться с акциями и рисками. Спроси, например: «Расскажи про SBER» или «Хочу взять 1 лот GAZP».' },
@@ -120,44 +125,59 @@ export function useChat({ userData, executeTrade, trackEvent, open = true }) {
   };
 
   // --- Ручная покупка из карточки (confirm) ---
-  const confirmTrade = async () => {
+  // Количество приходит из карточки; баланс проверяет сервер, не клиент.
+  const confirmTrade = async (qty = 1) => {
     const stock = selectedStock;
     if (!stock) return;
+    const count = Math.max(1, Math.floor(Number(qty) || 1));
+    setSelectedStock(null);
 
-    if (userData.balance < stock.price) {
-      pushAiText(`**Недостаточно средств.** У тебя ${userData.balance} ₽, а акция стоит ~${stock.price} ₽. Это не рекомендация — просто факт по балансу.`);
-      setSelectedStock(null);
+    const res = await runTrade(stock, count, 'buy');
+    if (res && res.ok === false) {
+      pushAiText(`**Сделка не прошла.** ${res.message}`);
       return;
     }
-
-    executeTrade(stock, stock.price);
-    trackEvent?.(`Сделка в песочнице ${stock.ticker}`);
+    trackEvent?.(`Сделка в песочнице ${stock.ticker} x${count}`);
 
     let note = '';
     if (userData.sandboxAccountId) {
       try {
-        const r = await tradeByTicker(userData.sandboxAccountId, { ticker: stock.ticker, lots: 1, direction: 'BUY', confirm: true });
+        const r = await tradeByTicker(userData.sandboxAccountId, { ticker: stock.ticker, lots: count, direction: 'BUY', confirm: true });
         note = r.executed ? ' Заявка исполнена в песочнице T-Invest.' : ' Заявка сохранена и уйдёт, когда появится возможность.';
       } catch (e) {
         console.warn('sandbox order failed:', e.message);
-        note = ' (песочница недоступна, прогресс сохранён локально).';
+        note = ' (песочница T-Invest недоступна, прогресс сохранён в T-Start).';
       }
     }
-    pushAiText(`✅ Сделка совершена: 1 акция **${stock.ticker}** за ~${stock.price} ₽.${note}`);
-    setSelectedStock(null);
+    const unit = Number(res?.price) || Number(stock.price) || 0;
+    pushAiText(`✅ Сделка совершена: ${count} шт. **${stock.ticker}** по ~${unit} ₽.${note}`);
   };
 
   // --- Подтверждение заявки из metadata (без требования регистрации) ---
   const confirmOrder = async (order) => {
     if (!order) return;
-    let accountId = userData?.sandboxAccountId;
+    // Сервер уже подготовил заявку: id, лот и quantity — настоящие, из котировки MOEX.
+    const shares = Math.max(1, Math.floor(Number(order.quantity) || Number(order.lots) || 1));
+    const side = order.action === 'sell' ? 'sell' : 'buy';
+    const estUnit = Number(order.price)
+      || (order.estCost && shares ? Math.round(Number(order.estCost) / shares) : 0);
 
+    // 1) Экономика игры — только СЕРВЕР: он проверяет баланс/бумаги и пишет журнал.
+    const eco = await runTrade({ ticker: order.ticker, name: order.ticker, priceExact: estUnit }, shares, side);
+    if (eco && eco.ok === false) {
+      pushAiText(`❌ Заявку **${order.id}** не исполнил: ${eco.message}`);
+      return;
+    }
+    trackEvent?.(`Сделка в песочнице ${order.ticker} x${shares}`);
+
+    // 2) Заявка в брокерской песочнице T-Invest — отдельный контур, на баланс игры не влияет.
+    let accountId = userData?.sandboxAccountId;
     if (!accountId) {
       try {
         accountId = await openSandboxAccount();
         useUserStore.getState().setSandboxAccountId(accountId);
       } catch (e) {
-        pushAiText(`Не удалось открыть демо-счёт (${e.message}). Попробуй позже.`);
+        pushAiText(`✅ Сделка в T-Start прошла. Брокерская песочница недоступна (${e.message}).`);
         return;
       }
     }
@@ -166,15 +186,11 @@ export function useChat({ userData, executeTrade, trackEvent, open = true }) {
       const r = await tradeByTicker(accountId, {
         ticker: order.ticker,
         lots: order.lots,
-        direction: order.action === 'sell' ? 'SELL' : 'BUY',
+        direction: side === 'sell' ? 'SELL' : 'BUY',
         confirm: true,
       });
       if (r.executed) {
-        if (order.action !== 'sell') {
-          executeTrade({ ticker: order.ticker, name: order.ticker }, order.estCost || 0);
-        }
-        trackEvent?.(`Сделка в песочнице ${order.ticker}`);
-        pushAiText(`✅ Заявка **${order.id}** исполнена: ${order.action === 'buy' ? 'куплено' : 'продано'} ${order.lots} лот(а) ${order.ticker}.`);
+        pushAiText(`✅ Заявка **${order.id}** исполнена: ${side === 'buy' ? 'куплено' : 'продано'} ${shares} шт. ${order.ticker}.`);
       } else {
         pushAiText(`Заявку **${order.id}** сейчас выполнить не удалось, но она сохранена и уйдёт автоматически, когда появится возможность.`);
       }

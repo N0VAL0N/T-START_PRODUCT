@@ -28,5 +28,15 @@ export const logout = () => call('/auth/logout', { method: 'POST' });
 export const getMe = () => call('/me');
 export const putState = (patch) => call('/state', { method: 'PUT', body: patch });
 
+// ---------- деньги: единственный способ изменить баланс ----------
+// Цену и итоговую экономику считает сервер; клиент присылает только тикер/кол-во.
+export const trade = (ticker, qty, side) => call('/trade', { method: 'POST', body: { ticker, qty, side } });
+export const buyShares = (ticker, qty = 1) => trade(ticker, qty, 'buy');
+export const sellShares = (ticker, qty = 1) => trade(ticker, qty, 'sell');
+
+// Пополнение (журнал в БД + дневной лимит на сервере) и статус лимита.
+export const deposit = (amount) => call('/deposit', { method: 'POST', body: { amount } });
+export const getDepositStatus = () => call('/deposit/limit');
+
 // Смена режима счёта: sandbox (демо) или real (по ключу доступа из ENV).
 export const requestAccountMode = (mode, key) => call('/account/mode', { method: 'POST', body: { mode, key } });

@@ -1,47 +1,54 @@
-// ===== Аккаунты: регистрация, вход, сессия, состояние =====
+﻿// ===== Аккаунты: регистрация, вход, сессия, состояние, сделки, пополнения =====
 // Только серверное состояние, физически защищённое БД. Клиент (IndexedDB) — кэш.
 //
-// Разрешённые поля состояния (whitelist). Всё, что можно накрутить, живёт тут:
-//   balance        — виртуальный капитал (в рублях, число; для MVP — рубли, не копейки)
-//   portfolio      — вложено в бумаги (₽)
-//   portfolioStocks— [{ ticker, qty, avgPrice }]
-//   deals          — количество сделок
-//   chaptersDone   — пройденные главы (id)
-//   achievements   — доп. достижения (строки)
-//   champion       — победил в турнире (даёт право носить костюм)
-//   unlockedOutfits— реально заработанные наряды (права проверяются сервером)
-//   profitability  — доходность, %
-//   daysStreak     — серия дней подряд
-const STATE_WHITELIST = [
-  'balance', 'portfolio', 'portfolioStocks', 'deals', 'chaptersDone',
-  'achievements', 'champion', 'unlockedOutfits', 'profitability', 'daysStreak', 'lastStreakDate',
-  // начинка/цели/песочница — тоже принадлежат профилю
-  'goal', 'goalSum', 'sandboxAccountId', 'accountMode', 'cardMask',
-  'activeOutfit', 'tournamentBestPlace', 'friendInvites', 'analytics',
-];
-
+// Границы доверия (были главной дырой):
+//   * клиент присылает только «прогресс» — главы, цель, настройки, аналитика;
+//   * деньги, портфель и права на наряды считает сервер (state.mjs, /api/trade, /api/deposit);
+//   * счёт песочницы принадлежит конкретному ключу пользователя (таблица sandbox_accounts).
 import { randomUUID } from 'node:crypto';
-import { query, ensureSchema, isDbAvailable } from './db.mjs';
+import { query, ensureSchema, isDbAvailable, withTransaction } from './db.mjs';
 import {
   hashPassword, verifyPassword, validateCredentials,
   signToken, verifyToken, getSessionToken,
 } from './auth.mjs';
+import { apiError, toHttpError } from './errors.mjs';
+import { sanitizeTicker } from './validators.mjs';
+import {
+  START_BALANCE, MAX_SHARES_PER_TRADE, capAnalytics,
+  normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch,
+} from './state.mjs';
 
-export function createAccounts({ config }) {
+// В dev отдаём клиенту текст ошибки, в проде — только машинный код (без утечек).
+const IS_DEV = process.env.NODE_ENV !== 'production';
+
+export function createAccounts({ config, invest = null, resolvePrice: priceFn = null }) {
   const secret = config.JWT_SECRET;
   const enabled = isDbAvailable() && !!secret;
+  const depositLimit = Number(config.DEPOSIT_DAILY_LIMIT) || 5000;
+  // Цена для сделок: только рыночный источник (invest.getQuote), никогда — тело запроса.
+  const resolvePrice = typeof priceFn === 'function'
+    ? priceFn
+    : async (ticker) => {
+      if (!invest) return 0;
+      try {
+        const q = await invest.getQuote(ticker);
+        return Math.round(Number(q?.price ?? q?.priceExact) || 0);
+      } catch { return 0; }
+    };
+  // Человеческое имя бумаги для новой позиции портфеля (для UI). Цена берётся из resolvePrice.
+  const resolveName = async (ticker) => {
+    if (!invest) return ticker;
+    try {
+      const q = await invest.getQuote(ticker);
+      const name = typeof q?.name === 'string' ? q.name.trim().slice(0, 80) : '';
+      return name || ticker;
+    } catch { return ticker; }
+  };
+  // Владельцы счетов песочницы в режиме без БД (локальная разработка): accountId → userKey.
+  const sandboxOwners = new Map();
 
   function disabled() {
     return { status: 503, body: { error: 'ACCOUNTS_DISABLED', message: 'Аккаунты временно недоступны (нет БД/секрета на сервере).' } };
-  }
-
-  function sanitizeState(input) {
-    const out = {};
-    if (!input || typeof input !== 'object') return out;
-    for (const key of STATE_WHITELIST) {
-      if (key in input) out[key] = input[key];
-    }
-    return out;
   }
 
   async function currentUser(req) {
@@ -51,6 +58,11 @@ export function createAccounts({ config }) {
     const payload = verifyToken(token, secret);
     if (!payload?.uid) return null;
     return { id: payload.uid, username: payload.username };
+  }
+
+  // Ключ владельца для таблицы sandbox_accounts (совпадает с getUserKey в index.mjs).
+  function userKeyOf(user) {
+    return user?.id ? `u:${user.id}` : null;
   }
 
   async function register({ username, password }) {
@@ -63,11 +75,14 @@ export function createAccounts({ config }) {
     if (existing.rows.length) return { status: 409, body: { error: 'USERNAME_TAKEN', message: 'Этот логин уже занят.' } };
 
     const id = randomUUID();
-    const passHash = hashPassword(password);
+    const passHash = await hashPassword(password);
     await query('INSERT INTO users (id, username, pass_hash) VALUES ($1, $2, $3)', [id, v.username, passHash]);
-    // Сразу создаём пустую «начинку», привязанную к пользователю (1:1 по user_id),
-    // чтобы прогресс (баланс/цели/песочница/достижения) всегда было куда писать.
-    await query(`INSERT INTO user_state (user_id, data) VALUES ($1, '{}'::jsonb) ON CONFLICT (user_id) DO NOTHING`, [id]);
+    // Сразу создаём «начинку», привязанную к пользователю (1:1 по user_id), чтобы
+    // прогресс всегда было куда писать, а стартовый капитал был одинаковым у всех.
+    await query(
+      `INSERT INTO user_state (user_id, data) VALUES ($1, $2::jsonb) ON CONFLICT (user_id) DO NOTHING`,
+      [id, JSON.stringify({ balance: START_BALANCE })],
+    );
     return { status: 200, body: { user: { id, username: v.username } }, setSession: { uid: id, username: v.username } };
   }
 
@@ -79,11 +94,14 @@ export function createAccounts({ config }) {
 
     const res = await query('SELECT id, username, pass_hash FROM users WHERE lower(username) = lower($1)', [u]);
     const row = res.rows[0];
-    if (!row || !verifyPassword(password, row.pass_hash)) {
+    // verifyPassword асинхронный (scrypt в пуле потоков) — не блокируем event loop.
+    const ok = row ? await verifyPassword(password, row.pass_hash) : false;
+    if (!row || !ok) {
       return { status: 401, body: { error: 'INVALID_LOGIN', message: 'Неверный логин или пароль.' } };
     }
     return { status: 200, body: { user: { id: row.id, username: row.username } }, setSession: { uid: row.id, username: row.username } };
   }
+
 
   async function getMe(req) {
     if (!enabled) return { ...disabled(), ok: false };
@@ -91,35 +109,288 @@ export function createAccounts({ config }) {
     if (!user) return { status: 200, body: { user: null } };
     await ensureSchema();
     const res = await query('SELECT data, updated_at FROM user_state WHERE user_id = $1', [user.id]);
-    const state = res.rows[0]?.data || {};
+    // Отдаём нормализованную экономику (portfolio/qty/investedTotal всегда есть),
+    // чтобы клиент не гадал, какие поля пришли, и не смешивал их с локальным кэшем.
+    const state = normalizeEconomy(res.rows[0]?.data || { balance: START_BALANCE });
     return { status: 200, body: { user, state, updatedAt: res.rows[0]?.updated_at || null } };
   }
 
-  // Частичное обновление состояния: разрешены только ключи из whitelist.
+  async function loadState(userId) {
+    const res = await query('SELECT data, updated_at FROM user_state WHERE user_id = $1', [userId]);
+    const row = res.rows[0];
+    return { data: row?.data || {}, updatedAt: row?.updated_at || null };
+  }
+
+  /** Запись состояния целиком. client — клиент транзакции (если нужно атомарно). */
+  async function writeState(runner, userId, data) {
+    const res = await runner.query(
+      `INSERT INTO user_state (user_id, data, updated_at) VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()
+       RETURNING data, updated_at`,
+      [userId, JSON.stringify(data)],
+    );
+    return { data: res.rows[0].data, updatedAt: res.rows[0].updated_at };
+  }
+
+  // Частичное обновление: клиент пишет только «прогресс».
+  // Экономические поля (balance/portfolio/deals/unlockedOutfits/sandboxAccountId)
+  // приходят от клиента → 403 FORBIDDEN_FIELD, а не «тихо игнорируем»:
+  // молчаливый игнор маскирует взломанный клиент и мешает отладке.
   async function updateState(req, patch) {
     if (!enabled) return disabled();
     const user = await currentUser(req);
     if (!user) return { status: 401, body: { error: 'UNAUTHORIZED', message: 'Требуется вход.' } };
     await ensureSchema();
 
-    const safe = sanitizeState(patch);
-    if (!Object.keys(safe).length) return { status: 400, body: { error: 'EMPTY_PATCH', message: 'Нет разрешённых полей.' } };
+    const { allowed, forbidden } = splitPatch(patch);
+    if (forbidden.length) {
+      return {
+        status: 403,
+        body: {
+          error: 'FORBIDDEN_FIELD',
+          message: `Эти поля считает сервер: ${forbidden.join(', ')}.`,
+          fields: forbidden,
+        },
+      };
+    }
+    if (!Object.keys(allowed).length) {
+      return { status: 400, body: { error: 'EMPTY_PATCH', message: 'Нет разрешённых полей.' } };
+    }
 
     // merge JSONB на стороне БД (атомарно)
-    const res = await query(
+    const merged = await query(
       `INSERT INTO user_state (user_id, data, updated_at)
        VALUES ($1, $2::jsonb, now())
        ON CONFLICT (user_id)
        DO UPDATE SET data = user_state.data || EXCLUDED.data, updated_at = now()
        RETURNING data, updated_at`,
-      [user.id, JSON.stringify(safe)],
+      [user.id, JSON.stringify(allowed)],
     );
-    return { status: 200, body: { state: res.rows[0].data, updatedAt: res.rows[0].updated_at } };
+    let data = merged.rows[0].data;
+
+    // Наряды пересчитываем на сервере: активный костюм клиент выбирает сам,
+    // но право его носить выдаёт только сервер.
+    const state = normalizeEconomy(data);
+    if (JSON.stringify(state.unlockedOutfits) !== JSON.stringify(data.unlockedOutfits || [])) {
+      const upd = await query(
+        `UPDATE user_state SET data = data || $2::jsonb WHERE user_id = $1 RETURNING data`,
+        [user.id, JSON.stringify({ unlockedOutfits: state.unlockedOutfits })],
+      );
+      data = upd.rows[0].data;
+    }
+    // Клиент держит локальный кэш: отдаём нормализованный снимок серверной правды.
+    return { status: 200, body: { state: normalizeEconomy(data), updatedAt: merged.rows[0].updated_at } };
+  }
+
+  // ---------- песочница: кто владеет счётом ----------
+  /** Застолбить accountId за ключом пользователя. false — счёт уже чужой. */
+  async function claimSandboxAccount(userKey, accountId) {
+    if (!userKey || !accountId) return false;
+    if (!enabled) {
+      const owner = sandboxOwners.get(accountId);
+      if (owner && owner !== userKey) return false;
+      sandboxOwners.set(accountId, userKey);
+      return true;
+    }
+    await ensureSchema();
+    const ins = await query(
+      `INSERT INTO sandbox_accounts (account_id, user_key) VALUES ($1, $2)
+       ON CONFLICT (account_id) DO NOTHING RETURNING account_id`,
+      [accountId, userKey],
+    );
+    if (ins.rows.length) return true;
+    const own = await query('SELECT user_key FROM sandbox_accounts WHERE account_id = $1', [accountId]);
+    return own.rows[0]?.user_key === userKey;
+  }
+
+  async function ownsSandboxAccount(userKey, accountId) {
+    if (!userKey || !accountId) return false;
+    if (!enabled) return sandboxOwners.get(accountId) === userKey;
+    await ensureSchema();
+    const res = await query('SELECT user_key FROM sandbox_accounts WHERE account_id = $1', [accountId]);
+    return res.rows[0]?.user_key === userKey;
+  }
+
+  async function listOwnedAccounts(userKey) {
+    if (!userKey) return [];
+    if (!enabled) {
+      return [...sandboxOwners.entries()].filter(([, k]) => k === userKey).map(([id]) => id);
+    }
+    await ensureSchema();
+    const res = await query('SELECT account_id FROM sandbox_accounts WHERE user_key = $1 ORDER BY created_at', [userKey]);
+    return res.rows.map((r) => r.account_id);
+  }
+
+  // Привязка счёта к профилю — только сервер (поле sandboxAccountId клиенту недоступно).
+  async function bindSandboxAccount(req, accountId) {
+    if (!enabled) return disabled();
+    const user = await currentUser(req);
+    if (!user) return { status: 401, body: { error: 'UNAUTHORIZED', message: 'Требуется вход.' } };
+    const id = typeof accountId === 'string' ? accountId.trim().slice(0, 64) : '';
+    if (!id) return { status: 400, body: { error: 'BAD_REQUEST', message: 'Нет accountId.' } };
+    if (!(await claimSandboxAccount(userKeyOf(user), id))) {
+      return { status: 403, body: { error: 'ACCOUNT_NOT_OWNED', message: 'Этот счёт принадлежит другому пользователю.' } };
+    }
+    await ensureSchema();
+    const res = await query(
+      `INSERT INTO user_state (user_id, data, updated_at)
+       VALUES ($1, jsonb_build_object('sandboxAccountId', $2::text), now())
+       ON CONFLICT (user_id)
+       DO UPDATE SET data = user_state.data || jsonb_build_object('sandboxAccountId', $2::text), updated_at = now()
+       RETURNING data`,
+      [user.id, id],
+    );
+    return { status: 200, body: { ok: true, accountId: id, state: normalizeEconomy(res.rows[0].data) } };
+  }
+
+  // ---------- сделки ----------
+  async function applyTrade(req, { ticker, qty, side }) {
+    if (!enabled) return disabled();
+    const user = await currentUser(req);
+    if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы совершать сделки.' } };
+
+    let t;
+    try { t = sanitizeTicker(ticker); } catch { return { status: 400, body: { error: 'BAD_TICKER', message: 'Неизвестный тикер.' } }; }
+    const q = Math.floor(Number(qty));
+    if (!Number.isFinite(q) || q < 1 || q > MAX_SHARES_PER_TRADE) {
+      return { status: 400, body: { error: 'BAD_QTY', message: `Количество — целое от 1 до ${MAX_SHARES_PER_TRADE} шт.` } };
+    }
+    const s = side === 'sell' ? 'sell' : side === 'buy' ? 'buy' : null;
+    if (!s) return { status: 400, body: { error: 'BAD_SIDE', message: 'side: buy или sell.' } };
+
+    const price = Math.round(Number(await resolvePrice(t)) || 0);
+    if (price <= 0) {
+      return { status: 409, body: { error: 'NO_PRICE', message: `Нет актуальной цены по ${t}. Попробуй позже.` } };
+    }
+    // Имя бумаги резолвим ДО транзакции: внутри неё нельзя ждать сеть, держа блокировку строки.
+    const stockName = await resolveName(t);
+    await ensureSchema();
+
+    try {
+      const state = await withTransaction(async (client) => {
+        const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
+        const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
+        const stocks = [...data.portfolioStocks];
+        const idx = stocks.findIndex((x) => x.ticker === t);
+        const cost = price * q;
+
+        if (s === 'buy') {
+          if (data.balance < cost) {
+            throw apiError('INSUFFICIENT_FUNDS', `Не хватает ${cost - data.balance} ₽.`, 400, {
+              body: { cost, balance: data.balance, needed: cost - data.balance },
+            });
+          }
+          if (idx >= 0) {
+            const row = stocks[idx];
+            const total = row.qty + q;
+            // price в строке — средняя цена покупки (себестоимость), не текущая котировка
+            row.price = Math.round((row.price * row.qty + cost) / total);
+            row.qty = total;
+          } else {
+            stocks.push({ ticker: t, name: stockName, price, qty: q });
+          }
+          data.balance -= cost;
+          data.investedTotal += cost;
+        } else {
+          if (idx < 0 || stocks[idx].qty < q) throw apiError('NOT_ENOUGH_SHARES', 'Не хватает бумаг на счёте.');
+          const row = stocks[idx];
+          data.balance += cost;
+          data.realizedPnl += cost - row.price * q;
+          data.investedTotal = Math.max(0, data.investedTotal - row.price * q);
+          row.qty -= q;
+          if (row.qty <= 0) stocks.splice(idx, 1);
+        }
+
+        data.portfolioStocks = stocks;
+        data.deals += 1;
+        const next = normalizeEconomy(data);
+        await writeState(client, user.id, next);
+        return next;
+      });
+      return { status: 200, body: { ok: true, ticker: t, qty: q, side: s, price, economy: pickEconomy(state), state } };
+    } catch (e) {
+      const { status, body } = toHttpError(e, { isDev: IS_DEV });
+      return { status, body: { ...body, economy: null } };
+    }
+  }
+
+  // ---------- пополнение (виртуальные рубли) ----------
+  // Лимит считается по журналу в БД: рестарт процесса и второй инстанс
+  // больше не «обнуляют» дневной лимит.
+  async function depositStatus(req) {
+    const empty = { limit: depositLimit, used: 0, remaining: depositLimit, byDb: false };
+    if (!enabled) return { status: 200, body: empty };
+    const user = await currentUser(req);
+    if (!user) return { status: 200, body: empty };
+    await ensureSchema();
+    const res = await query(
+      `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
+      [user.id],
+    );
+    const used = Number(res.rows[0]?.used || 0);
+    return {
+      status: 200,
+      body: { limit: depositLimit, used, remaining: Math.max(0, depositLimit - used), byDb: true },
+    };
+  }
+
+  async function applyDeposit(req, { amount }) {
+    if (!enabled) return disabled();
+    const user = await currentUser(req);
+    if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы пополнить счёт.' } };
+    const value = Math.round(Number(amount));
+    if (!Number.isFinite(value) || value <= 0) return { status: 400, body: { error: 'BAD_AMOUNT', message: 'Сумма должна быть больше нуля.' } };
+    if (value > depositLimit) {
+      return { status: 429, body: { error: 'DEPOSIT_LIMIT_EXCEEDED', message: `Максимум ${depositLimit} ₽ в день.`, limit: depositLimit, used: 0, remaining: depositLimit } };
+    }
+    await ensureSchema();
+
+    try {
+      const out = await withTransaction(async (client) => {
+        // Блокируем строку пользователя, чтобы два параллельных пополнения
+        // не проскочили лимит и не потеряли одно из начислений.
+        const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
+        const usedRes = await client.query(
+          `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
+          [user.id],
+        );
+        const used = Number(usedRes.rows[0]?.used || 0);
+        const left = Math.max(0, depositLimit - used);
+        if (value > left) {
+          throw apiError('DEPOSIT_LIMIT_EXCEEDED', `Дневной лимит пополнений (${depositLimit} ₽) исчерпан. Доступно сегодня: ${left} ₽.`, 429, {
+            body: { limit: depositLimit, used, remaining: left, amount: value },
+          });
+        }
+        await client.query('INSERT INTO deposits (user_id, amount) VALUES ($1, $2)', [user.id, value]);
+        const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
+        data.balance += value;
+        const next = normalizeEconomy(data);
+        await writeState(client, user.id, next);
+        return { state: next, used: used + value, remaining: Math.max(0, depositLimit - (used + value)) };
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true, amount: value, limit: depositLimit, used: out.used, remaining: out.remaining,
+          balance: out.state.balance, economy: pickEconomy(out.state), state: out.state,
+        },
+      };
+    } catch (e) {
+      const { status, body } = toHttpError(e, { isDev: IS_DEV });
+      return { status, body: { ok: false, ...body } };
+    }
   }
 
   function issueToken(session) {
     return signToken(session, secret);
   }
 
-  return { enabled, register, login, getMe, updateState, currentUser, issueToken, sanitizeState };
+  return {
+    enabled, register, login, getMe, updateState, currentUser, issueToken,
+    claimSandboxAccount, ownsSandboxAccount, listOwnedAccounts, bindSandboxAccount,
+    applyTrade, applyDeposit, depositStatus,
+    // обратная совместимость: sanitizeState теперь = санитайзер клиентских полей
+    sanitizeState: sanitizeClientPatch,
+  };
 }
+

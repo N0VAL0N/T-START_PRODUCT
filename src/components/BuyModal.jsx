@@ -33,23 +33,34 @@ const StockCard = ({ stock }) => (
   </div>
 );
 
-// Селектор количества
-const QuantitySelector = ({ quantity, setQuantity }) => {
+// Селектор количества (не больше maxQty: для продажи — сколько есть на счёте)
+const QuantitySelector = ({ quantity, setQuantity, maxQty = 500 }) => {
   const handleMinus = () => setQuantity(Math.max(1, quantity - 1));
-  const handlePlus = () => setQuantity(quantity + 1);
+  const handlePlus = () => setQuantity(Math.min(maxQty, quantity + 1));
+  const atMin = quantity <= 1;
+  const atMax = quantity >= maxQty;
+  const btn = 'w-10 h-10 rounded-full border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-500 transition-colors';
 
   return (
     <div className="mb-6">
       <p className="text-xs text-gray-500 mb-2">Количество</p>
       <div className="flex items-center justify-center gap-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
-        <button onClick={handleMinus} className="w-10 h-10 rounded-full border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <button
+          onClick={handleMinus}
+          disabled={atMin}
+          className={`${btn} ${atMin ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-800'}`}
+        >
           <Minus size={18} />
         </button>
         <div className="text-center">
           <p className="text-2xl font-bold text-gray-900 dark:text-white">{quantity}</p>
           <p className="text-[10px] text-gray-500">штук</p>
         </div>
-        <button onClick={handlePlus} className="w-10 h-10 rounded-full border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+        <button
+          onClick={handlePlus}
+          disabled={atMax}
+          className={`${btn} ${atMax ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-50 dark:hover:bg-gray-800'}`}
+        >
           <Plus size={18} />
         </button>
       </div>
@@ -57,11 +68,14 @@ const QuantitySelector = ({ quantity, setQuantity }) => {
   );
 };
 
-// Блок с расчетами
-const PriceDetails = ({ quantity, price }) => {
+// Блок с расчетами: сумма, баланс и остаток — по реальному балансу, без «магии».
+const PriceDetails = ({ quantity, price, balance, mode }) => {
+  const isSell = mode === 'sell';
   const total = quantity * price;
   const commission = 0; // Комиссия 0 для демо
   const totalWithCommission = total + commission;
+  const left = isSell ? balance + totalWithCommission : balance - totalWithCommission;
+  const negative = left < 0;
 
   return (
     <div className="mb-6 space-y-3">
@@ -70,20 +84,41 @@ const PriceDetails = ({ quantity, price }) => {
         <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(price)}</span>
       </div>
       <div className="flex justify-between text-sm">
-        <span className="text-gray-500">К оплате</span>
-        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(total)}</span>
+        <span className="text-gray-500">{isSell ? 'Получишь' : 'К оплате'}</span>
+        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(totalWithCommission)}</span>
       </div>
       <div className="flex justify-between text-sm">
         <span className="text-gray-500">На счёте</span>
-        <span className="font-medium text-gray-900 dark:text-white">1 000 ₽</span>
+        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(balance)}</span>
       </div>
       <div className="flex justify-between text-sm pt-3 border-t border-gray-100 dark:border-gray-800">
-        <span className="text-gray-500">Останется</span>
-        <span className="font-bold text-gray-900 dark:text-white">{fmtPrice(1000 - totalWithCommission)}</span>
+        <span className="text-gray-500">{isSell ? 'Станет на счёте' : 'Останется'}</span>
+        <span className={`font-bold ${negative ? 'text-red-500' : 'text-gray-900 dark:text-white'}`}>
+          {fmtPrice(left)}
+        </span>
       </div>
     </div>
   );
 };
+
+// Ошибка от сервера (нехватка средств/бумаг, лимиты, сеть) — показываем как есть.
+const ErrorNote = ({ text }) =>
+  text ? (
+    <div className="mb-6 p-3 rounded-2xl bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/40 text-xs text-red-600 dark:text-red-400">
+      {text}
+    </div>
+  ) : null;
+
+// Кнопка сделки: блокируется при нехватке средств/бумаг и во время запроса.
+const TradeButton = ({ onClick, disabled, children }) => (
+  <button
+    onClick={onClick}
+    disabled={disabled}
+    className="w-full bg-yellow-400 text-black font-bold py-4 rounded-2xl hover:bg-yellow-500 transition-colors shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
+  >
+    {children}
+  </button>
+);
 
 // Подсказка с маскотом
 const MascotTip = ({ text, activeOutfit }) => (
@@ -97,7 +132,10 @@ const MascotTip = ({ text, activeOutfit }) => (
 
 // --- ГЛАВНЫЙ КОМПОНЕНТ ---
 
-export default function BuyModal({ stock, activeOutfit, onBack, onBuy, mode = 'buy' }) {
+export default function BuyModal({
+  stock, activeOutfit, onBack, onBuy,
+  mode = 'buy', balance = 0, maxQty = 500, error = '', busy = false,
+}) {
   const [quantity, setQuantity] = useState(1);
   const isSell = mode === 'sell';
   const title = isSell ? 'Продажа' : 'Покупка';
@@ -106,7 +144,16 @@ export default function BuyModal({ stock, activeOutfit, onBack, onBuy, mode = 'b
     ? 'Это учебный счёт. Сделка пройдёт мгновенно — зачисление будет учебным.'
     : 'Это учебный счёт. Покупка пройдёт мгновенно — списание будет учебным.';
 
+  // Итог считаем по видимой цене; сервер пересчитает по своей котировке.
+  const total = quantity * (Number(stock?.price) || 0);
+  const notEnoughMoney = !isSell && total > balance;
+  const nothingToSell = isSell && maxQty < 1;
+  const disabled = busy || notEnoughMoney || nothingToSell;
+  const buttonText = busy ? 'Отправляем…' : `${actionLabel} ${fmtPrice(total)}`;
+  const hint = notEnoughMoney ? 'Недостаточно средств на счёте.' : '';
+
   const handleBuy = () => {
+    if (disabled) return;
     if (onBuy) onBuy(stock, quantity);
   };
 
@@ -137,8 +184,9 @@ export default function BuyModal({ stock, activeOutfit, onBack, onBuy, mode = 'b
           {/* Левая колонка */}
           <div>
             <StockCard stock={stock} />
-            <QuantitySelector quantity={quantity} setQuantity={setQuantity} />
-            <PriceDetails quantity={quantity} price={stock.price} />
+            <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
+            <PriceDetails quantity={quantity} price={stock.price} balance={balance} mode={mode} />
+            <ErrorNote text={error || hint} />
           </div>
 
           {/* Правая колонка */}
@@ -148,9 +196,7 @@ export default function BuyModal({ stock, activeOutfit, onBack, onBuy, mode = 'b
                 text={tipText} 
                 activeOutfit={activeOutfit} 
               />
-              <button onClick={handleBuy} className="w-full bg-yellow-400 text-black font-bold py-4 rounded-2xl hover:bg-yellow-500 transition-colors shadow-lg">
-                {actionLabel} {fmtPrice(quantity * stock.price)}
-              </button>
+              <TradeButton onClick={handleBuy} disabled={disabled}>{buttonText}</TradeButton>
             </div>
             <p className="text-[10px] text-gray-400 mt-4">
               Демо-данные, не актуальные котировки.
@@ -184,17 +230,16 @@ export default function BuyModal({ stock, activeOutfit, onBack, onBuy, mode = 'b
         </div>
 
         <StockCard stock={stock} />
-        <QuantitySelector quantity={quantity} setQuantity={setQuantity} />
-        <PriceDetails quantity={quantity} price={stock.price} />
+        <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
+        <PriceDetails quantity={quantity} price={stock.price} balance={balance} mode={mode} />
+        <ErrorNote text={error || hint} />
         
         <MascotTip 
           text={tipText} 
           activeOutfit={activeOutfit} 
         />
 
-        <button onClick={handleBuy} className="w-full bg-yellow-400 text-black font-bold py-4 rounded-2xl hover:bg-yellow-500 transition-colors shadow-lg">
-          {actionLabel} {fmtPrice(quantity * stock.price)}
-        </button>
+        <TradeButton onClick={handleBuy} disabled={disabled}>{buttonText}</TradeButton>
         
         <p className="text-[10px] text-gray-400 text-center mt-4">
           Демо-данные, не актуальные котировки.

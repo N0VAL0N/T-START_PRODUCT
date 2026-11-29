@@ -30,6 +30,8 @@ export function createConfig(root) {
     CONTRACT: 'tinkoff.public.invest.api.contract.v1',
         INSECURE_TLS: ENV.TSTART_INSECURE_TLS === '1',
     DEPOSIT_DAILY_LIMIT: Number(ENV.SANDBOX_DEPOSIT_DAILY_LIMIT || 5000),
+    // Разовый стартовый грант при СОЗДАНИИ счёта песочницы (дальше — только /api/deposit).
+    SANDBOX_OPEN_GRANT_RUB: Number(ENV.SANDBOX_OPEN_GRANT_RUB ?? 100000),
     // --- Аккаунты/БД (Vercel Postgres / Neon) ---
     // Приоритет: DATABASE_URL, иначе Neon-набор POSTGRES_* (Vercel сам их подставляет).
     DATABASE_URL: ENV.DATABASE_URL || ENV.POSTGRES_URL || ENV.DATABASE_URL_UNPOOLED || null,
