@@ -1,0 +1,132 @@
+// ===== Тесты серверной модели состояния =====
+// Чистые функции: без БД и сети, поэтому запускаются обычным `npm test`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  START_BALANCE, MAX_ANALYTICS, MAX_HOLDING_ROWS, holdingQty,
+  normalizeEconomy, pickEconomy, splitPatch, deriveOutfits,
+} from '../state.mjs';
+
+const rows = (n) => Array.from({ length: n }, (_, i) => ({
+  ticker: toTicker(i), name: `Бумага ${i}`, price: 100, qty: 1,
+}));
+// 0 → A, 25 → Z, 26 → AA … (валидный тикер: только латинские буквы)
+function toTicker(i) {
+  let n = i + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+test('normalizeEconomy: пустой профиль получает стартовый капитал', () => {
+  const s = normalizeEconomy({});
+  assert.equal(s.balance, START_BALANCE);
+  assert.deepEqual(s.portfolioStocks, []);
+  assert.equal(s.portfolio, 0);
+  assert.equal(s.investedTotal, 0);
+  assert.equal(s.realizedPnl, 0);
+  assert.equal(s.profitability, 0);
+  assert.equal(s.deals, 0);
+  assert.deepEqual(s.unlockedOutfits, ['default']);
+});
+
+test('normalizeEconomy: старая строка без qty считается одной штукой', () => {
+  const s = normalizeEconomy({
+    balance: 900,
+    portfolioStocks: [{ ticker: 'gazp', price: '123.6' }],
+  });
+  assert.deepEqual(s.portfolioStocks, [{ ticker: 'GAZP', name: 'GAZP', price: 124, qty: 1 }]);
+  assert.equal(s.portfolio, 124);
+  assert.equal(s.investedTotal, 124);
+});
+
+test('normalizeEconomy: портфель = сумма price × qty, кривые тикеры отбрасываются', () => {
+  const s = normalizeEconomy({
+    portfolioStocks: [
+      { ticker: 'SBER', name: 'Сбербанк', price: 250, qty: 3 },
+      { ticker: 'GAZP', price: 100, qty: 2 },
+      { ticker: 'BAD1', price: 100, qty: 1 },
+      { ticker: '', price: 100, qty: 1 },
+    ],
+  });
+  assert.equal(s.portfolioStocks.length, 2);
+  assert.equal(s.portfolio, 250 * 3 + 100 * 2);
+  assert.equal(s.investedTotal, s.portfolio);
+});
+
+test('normalizeEconomy: отрицательный баланс не уходит в минус', () => {
+  assert.equal(normalizeEconomy({ balance: -500 }).balance, 0);
+});
+
+test('normalizeEconomy: число строк портфеля ограничено предохранителем', () => {
+  const s = normalizeEconomy({ portfolioStocks: rows(MAX_HOLDING_ROWS + 5) });
+  assert.equal(s.portfolioStocks.length, MAX_HOLDING_ROWS);
+});
+
+test('deriveOutfits: наряд выдаётся по правилу, а неизвестный id отбрасывается', () => {
+  assert.deepEqual(deriveOutfits({ deals: 1 }).sort(), ['default', 'trader']);
+  assert.ok(deriveOutfits({ portfolio: 600 }).includes('winter'));
+  assert.ok(deriveOutfits({ chaptersDone: [1, 2, 3] }).includes('smart'));
+  assert.ok(deriveOutfits({ tournamentBestPlace: 1 }).includes('champion'));
+  const hacked = deriveOutfits({ unlockedOutfits: ['hacker', 'winter'] });
+  assert.ok(!hacked.includes('hacker'));
+  assert.ok(hacked.includes('winter'));
+});
+
+test('splitPatch: экономические поля запрещены, косметика проходит', () => {
+  const { allowed, forbidden } = splitPatch({ balance: 999999, goal: '  Дом  ', foo: 1 });
+  assert.deepEqual(forbidden, ['balance']);
+  assert.equal(allowed.goal, 'Дом');
+  assert.ok(!('balance' in allowed));
+  assert.ok(!('foo' in allowed));
+});
+
+test('splitPatch: все серверные ключи попадают в forbidden', () => {
+  const { forbidden } = splitPatch({
+    balance: 1, portfolio: 1, portfolioStocks: [], deals: 1, profitability: 1,
+    realizedPnl: 1, investedTotal: 1, unlockedOutfits: [], sandboxAccountId: 'x',
+  });
+  assert.equal(forbidden.length, 9);
+});
+
+test('splitPatch: аналитика обрезается до лимита, мусор отбрасывается', () => {
+  const list = Array.from({ length: MAX_ANALYTICS + 10 }, (_, i) => ({ time: 't', event: `e${i}` }));
+  const { allowed } = splitPatch({ analytics: [...list, null, { time: 't' }] });
+  assert.equal(allowed.analytics.length, MAX_ANALYTICS);
+  assert.equal(allowed.analytics.at(-1).event, `e${MAX_ANALYTICS + 9}`);
+});
+
+test('splitPatch: главы дедуплицируются, отрицательные значения выкидываются', () => {
+  const { allowed } = splitPatch({ chaptersDone: [1, 1, 2, 2] });
+  assert.deepEqual(allowed.chaptersDone, [1, 2]);
+  assert.deepEqual(splitPatch({ chaptersDone: [-5] }).allowed.chaptersDone, []);
+});
+
+test('holdingQty: учитывает qty и старые записи без него', () => {
+  const stocks = [
+    { ticker: 'GAZP', qty: 2 },
+    { ticker: 'gazp', qty: 1 },
+    { ticker: 'GAZP' },
+    { ticker: 'SBER', qty: 5 },
+  ];
+  assert.equal(holdingQty(stocks, 'GAZP'), 4);
+  assert.equal(holdingQty(stocks, 'SBER'), 5);
+  assert.equal(holdingQty(stocks, 'LKOH'), 0);
+  assert.equal(holdingQty(null, 'GAZP'), 0);
+});
+
+test('pickEconomy: отдаёт только экономический срез', () => {
+  const s = normalizeEconomy({ balance: 1234.6, portfolioStocks: [{ ticker: 'GAZP', price: 100, qty: 2 }], deals: 3 });
+  const eco = pickEconomy(s);
+  assert.deepEqual(Object.keys(eco).sort(), [
+    'balance', 'deals', 'investedTotal', 'portfolio', 'portfolioStocks',
+    'profitability', 'realizedPnl', 'unlockedOutfits',
+  ]);
+  assert.equal(eco.balance, 1235);
+  assert.equal(eco.portfolio, 200);
+  assert.equal(eco.portfolioStocks[0].qty, 2);
+});

@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "t-start-web",
   "private": true,
   "version": "0.0.0",
@@ -8,6 +8,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "lint": "eslint .",
+    "test": "node --test server/tests/*.test.mjs",
     "server": "node server/index.mjs",
     "start": "node server/index.mjs",
     "dev:full": "node scripts/dev-all.mjs",
