@@ -36,6 +36,8 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
 
   const completedSet = new Set(chaptersDone);
   const allDone = CHAPTERS.every(c => completedSet.has(c.id));
+  // Процент внизу экрана = доля пройденных глав путешествия.
+  const storyPercent = CHAPTERS.length ? Math.round((chaptersDone.length / CHAPTERS.length) * 100) : 0;
   const readiness = computeReadiness(userData.analytics || [], {
     deals: userData.deals,
     chaptersDone: chaptersDone.length,
@@ -343,7 +345,7 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
                     />
                     <div className={`absolute inset-0 opacity-40 pointer-events-none ${done ? 'bg-gradient-to-br from-green-900/50 to-transparent' : 'bg-gradient-to-br from-yellow-900/30 to-transparent'}`}></div>
 
-                    <div className="p-5 md:p-6 relative z-10">
+                    <div className="p-6 md:p-8 min-h-[210px] md:min-h-[250px] flex flex-col relative z-10">
                       <div className="flex items-start justify-between mb-2">
                         <div className={`inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold tracking-wider ${
                           done ? 'bg-green-500/20 text-green-600 dark:text-green-400' : locked ? 'bg-gray-200 dark:bg-gray-800 text-gray-500' : 'bg-yellow-500/20 text-yellow-600 dark:text-yellow-500'
@@ -399,10 +401,10 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
           <div className="w-full max-w-sm bg-gray-50 dark:bg-black/50 rounded-2xl p-5 mb-8 border border-gray-200 dark:border-gray-800 backdrop-blur-sm">
             <div className="flex justify-between text-xs font-bold mb-2 text-gray-700 dark:text-gray-300">
               <span>Готовность</span>
-              <span className="text-yellow-600 dark:text-yellow-500">{readiness.progress}%</span>
+              <span className="text-yellow-600 dark:text-yellow-500">{storyPercent}%</span>
             </div>
             <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-2 mb-3 overflow-hidden">
-              <div className="bg-gradient-to-r from-yellow-600 to-yellow-400 h-2 rounded-full transition-all duration-1000 ease-out" style={{ width: `${readiness.progress}%` }} />
+              <div className="bg-gradient-to-r from-yellow-600 to-yellow-400 h-2 rounded-full transition-all duration-1000 ease-out" style={{ width: `${storyPercent}%` }} />
             </div>
             <p className="text-[11px] text-gray-500 text-left">{readiness.reason}</p>
           </div>

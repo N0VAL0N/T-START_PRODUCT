@@ -171,7 +171,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               placeholder={`Своя сумма (до ${remaining.toLocaleString('ru-RU')})`}
-              className="flex-1 p-3 rounded-xl bg-gray-100 dark:bg-gray-800 border-none outline-none text-gray-900 dark:text-white"
+              className="flex-1 p-3 rounded-xl bg-gray-100 dark:bg-gray-800 border-none outline-none text-gray-900 dark:text-white [appearance:textfield] [-moz-appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             />
             <button
               onClick={() => applyDeposit(custom, 'manual')}

@@ -3,10 +3,12 @@ import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil  } from 'lucide-
 import Mascot from '../components/Mascot';
 import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
+import GoalModal from '../components/GoalModal';
 import { useUserStore } from '../store/userStore';
 
 export default function Dashboard({ userData, onOpenChat, trackEvent }) {
   const [depositOpen, setDepositOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
   const setBalance = useUserStore((s) => s.setBalance);
   const setGoal = useUserStore((s) => s.setGoal);
 
@@ -86,11 +88,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
                 Цель: {userData.goal} ({goalAmount} ₽)
                 <button
                   type="button"
-                  onClick={() => {
-                    const newGoal = window.prompt('Название цели', userData.goal || '');
-                    const newSum = window.prompt('Сумма цели, ₽', String(userData.goalSum || goalAmount));
-                    if (newGoal != null) setGoal(newGoal, Number(newSum) || goalAmount);
-                  }}
+                  onClick={() => setGoalOpen(true)}
                   className="p-1 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-yellow-500 transition-colors"
                   title="Изменить цель"
                 >
@@ -155,6 +153,13 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
         </p>
       </div>
 
+      <GoalModal
+        open={goalOpen}
+        goal={userData.goal}
+        goalSum={userData.goalSum}
+        onSave={(g, v) => setGoal(g, v)}
+        onClose={() => setGoalOpen(false)}
+      />
       <DepositModal
         open={depositOpen}
         onClose={() => setDepositOpen(false)}
