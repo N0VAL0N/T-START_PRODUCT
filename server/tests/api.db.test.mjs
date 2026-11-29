@@ -91,10 +91,24 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(r.status, 200);
     assert.equal(stateOf(r).balance, 1500);
 
+    // Награда за задание: одноразовая и фиксированной суммы (сервер её задаёт сам).
+    r = await call('/api/deposit', { method: 'POST', body: { amount: 999999, reason: 'quest' } });
+    assert.equal(r.status, 200, `quest: ${r.status} ${JSON.stringify(r.json)}`);
+    assert.equal(r.json.amount, 1000, 'сумму квеста клиент не выбирает');
+    assert.equal(r.json.questClaimed, true);
+    assert.equal(stateOf(r).balance, 2500, 'награда начислена один раз');
+
+    r = await call('/api/deposit', { method: 'POST', body: { amount: 1000, reason: 'quest' } });
+    assert.equal(r.status, 409, 'повторный клейм награды запрещён');
+    assert.equal(r.json.error, 'QUEST_ALREADY_CLAIMED');
+    r = await call('/api/me');
+    assert.equal(stateOf(r).balance, 2500, 'повторный клейм НЕ печатает деньги');
+
     r = await call('/api/deposit/limit');
     assert.equal(r.status, 200);
-    assert.equal(r.json.used, 500);
+    assert.equal(r.json.used, 1500, 'квест тоже списывает дневной лимит');
     assert.equal(r.json.byDb, true, 'дневной лимит считается по таблице deposits');
+    assert.equal(r.json.questClaimed, true, 'статус квеста приходит из user_state');
 
     const left = r.json.limit - r.json.used;
     r = await call('/api/deposit', { method: 'POST', body: { amount: left } });
@@ -103,6 +117,13 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(r.status, 429);
     assert.equal(r.json.error, 'DEPOSIT_LIMIT_EXCEEDED');
     assert.equal(r.json.remaining, 0);
+
+    // Прогресс (главы/экзамен) живёт в БД и возвращается при новом входе.
+    r = await call('/api/state', { method: 'PUT', body: { chaptersDone: [1, 2, 3], examPassed: true } });
+    assert.equal(r.status, 200);
+    r = await call('/api/me');
+    assert.deepEqual(r.json.state.chaptersDone, [1, 2, 3], 'главы сохранены на сервере');
+    assert.equal(r.json.state.examPassed, true, 'экзамен сохранён на сервере');
 
     r = await call('/api/state', { method: 'PUT', body: { balance: 999999 } });
     assert.equal(r.status, 403);
@@ -115,6 +136,29 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(r.status, 200);
     r = await call('/api/me');
     assert.equal(r.json?.state?.goal ?? r.json?.goal, 'Интеграционный тест', 'косметика сохраняется');
+
+    // Идемпотентность сделки: повтор с тем же clientOrderId не исполняется второй раз.
+    // Цена берётся у брокера; если T-Invest не настроен, сделка невозможна — пропускаем.
+    const orderId = `itest${Date.now().toString(36)}`;
+    r = await call('/api/trade', { method: 'POST', body: { ticker: 'SBER', qty: 1, side: 'buy', clientOrderId: orderId } });
+    if (r.status === 200) {
+      const first = r.json;
+      assert.equal(first.replayed, false);
+      assert.equal(first.clientOrderId, orderId);
+      const dealsAfterFirst = stateOf(r).deals;
+
+      r = await call('/api/trade', { method: 'POST', body: { ticker: 'SBER', qty: 1, side: 'buy', clientOrderId: orderId } });
+      assert.equal(r.status, 200, 'повтор идемпотентного запроса — успех');
+      assert.equal(r.json.replayed, true, 'сервер узнал повтор и не исполнил сделку заново');
+      assert.equal(r.json.price, first.price, 'повтор возвращает исходную цену исполнения');
+      assert.equal(stateOf(r).deals, dealsAfterFirst, 'число сделок не выросло');
+      assert.equal(stateOf(r).balance, first.economy.balance, 'баланс не изменился повторно');
+    } else {
+      assert.ok(
+        ['NO_PRICE', 'INSUFFICIENT_FUNDS', 'RATE_LIMITED'].includes(r.json?.error),
+        `неожиданная ошибка сделки: ${r.status} ${JSON.stringify(r.json)}`,
+      );
+    }
   } finally {
     child.kill();
     await new Promise((resolve) => {

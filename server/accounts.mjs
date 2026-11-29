@@ -14,7 +14,7 @@ import {
 import { apiError, toHttpError } from './errors.mjs';
 import { sanitizeTicker } from './validators.mjs';
 import {
-  START_BALANCE, MAX_SHARES_PER_TRADE, capAnalytics,
+  START_BALANCE, MAX_SHARES_PER_TRADE, QUEST_REWARD,
   normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch, applyTradeToState,
 } from './state.mjs';
 
@@ -244,7 +244,15 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
   }
 
   // ---------- сделки ----------
-  async function applyTrade(req, { ticker, qty, side }) {
+  // clientOrderId — ключ идемпотентности от клиента. Повтор с тем же ключом
+  // возвращает уже исполненную сделку и НЕ меняет деньги второй раз
+  // (двойной клик, ретрай после таймаута, повторная отправка формы).
+  const sanitizeOrderId = (v) => {
+    const s = typeof v === 'string' ? v.trim() : '';
+    return /^[A-Za-z0-9_-]{8,64}$/.test(s) ? s : null;
+  };
+
+  async function applyTrade(req, { ticker, qty, side, clientOrderId }) {
     if (!enabled) return disabled();
     const user = await currentUser(req);
     if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы совершать сделки.' } };
@@ -257,6 +265,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     }
     const s = side === 'sell' ? 'sell' : side === 'buy' ? 'buy' : null;
     if (!s) return { status: 400, body: { error: 'BAD_SIDE', message: 'side: buy или sell.' } };
+    const orderKey = sanitizeOrderId(clientOrderId);
 
     const price = Math.round(Number(await resolvePrice(t)) || 0);
     if (price <= 0) {
@@ -267,17 +276,50 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     await ensureSchema();
 
     try {
-      const state = await withTransaction(async (client) => {
+      const out = await withTransaction(async (client) => {
         const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
+
+        // Идемпотентность: ключ уже исполнялся → отдаём сохранённый результат.
+        if (orderKey) {
+          const prev = await client.query(
+            'SELECT ticker, side, qty, price FROM trades WHERE user_id = $1 AND client_order_id = $2',
+            [user.id, orderKey],
+          );
+          if (prev.rows.length) {
+            const row = prev.rows[0];
+            return {
+              replayed: true,
+              state: normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE }),
+              trade: { ticker: row.ticker, side: row.side, qty: row.qty, price: row.price },
+            };
+          }
+        }
+
         // Вся математика сделки — в чистой applyTradeToState (её покрывают тесты);
         // здесь только блокировка строки и запись результата.
         const next = applyTradeToState(cur.rows[0]?.data || { balance: START_BALANCE }, {
           ticker: t, side: s, qty: q, price, name: stockName,
         });
         await writeState(client, user.id, next);
-        return next;
+        // Журнал: даже без ключа храним историю (NULL допускает множество строк).
+        await client.query(
+          `INSERT INTO trades (user_id, client_order_id, ticker, side, qty, price)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [user.id, orderKey, t, s, q, price],
+        );
+        return { replayed: false, state: next, trade: { ticker: t, side: s, qty: q, price } };
       });
-      return { status: 200, body: { ok: true, ticker: t, qty: q, side: s, price, economy: pickEconomy(state), state } };
+
+      const { trade: done, state } = out;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          ticker: done.ticker, qty: done.qty, side: done.side, price: done.price,
+          replayed: out.replayed, clientOrderId: orderKey,
+          economy: pickEconomy(state), state,
+        },
+      };
     } catch (e) {
       const { status, body } = toHttpError(e, { isDev: IS_DEV });
       return { status, body: { ...body, economy: null } };
@@ -288,7 +330,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
   // Лимит считается по журналу в БД: рестарт процесса и второй инстанс
   // больше не «обнуляют» дневной лимит.
   async function depositStatus(req) {
-    const empty = { limit: depositLimit, used: 0, remaining: depositLimit, byDb: false };
+    const empty = { limit: depositLimit, used: 0, remaining: depositLimit, byDb: false, questClaimed: false, questReward: QUEST_REWARD };
     if (!enabled) return { status: 200, body: empty };
     const user = await currentUser(req);
     if (!user) return { status: 200, body: empty };
@@ -297,18 +339,26 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
       [user.id],
     );
+    // Награда за задание — одноразовая: отметка живёт в user_state (клиенту недоступна).
+    const us = await query('SELECT data FROM user_state WHERE user_id = $1', [user.id]);
+    const questClaimed = Boolean(us.rows[0]?.data?.questClaimed);
     const used = Number(res.rows[0]?.used || 0);
     return {
       status: 200,
-      body: { limit: depositLimit, used, remaining: Math.max(0, depositLimit - used), byDb: true },
+      body: {
+        limit: depositLimit, used, remaining: Math.max(0, depositLimit - used),
+        byDb: true, questClaimed, questReward: QUEST_REWARD,
+      },
     };
   }
 
-  async function applyDeposit(req, { amount }) {
+  async function applyDeposit(req, { amount, reason }) {
     if (!enabled) return disabled();
     const user = await currentUser(req);
     if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы пополнить счёт.' } };
-    const value = Math.round(Number(amount));
+    // Награду за задание сумму клиент не выбирает: сервер всегда начисляет QUEST_REWARD.
+    const isQuest = reason === 'quest';
+    const value = isQuest ? QUEST_REWARD : Math.round(Number(amount));
     if (!Number.isFinite(value) || value <= 0) return { status: 400, body: { error: 'BAD_AMOUNT', message: 'Сумма должна быть больше нуля.' } };
     if (value > depositLimit) {
       return { status: 429, body: { error: 'DEPOSIT_LIMIT_EXCEEDED', message: `Максимум ${depositLimit} ₽ в день.`, limit: depositLimit, used: 0, remaining: depositLimit } };
@@ -320,6 +370,13 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         // Блокируем строку пользователя, чтобы два параллельных пополнения
         // не проскочили лимит и не потеряли одно из начислений.
         const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
+        const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
+        // Повторный клейм награды — 409 и НИКАКИХ начислений (было: печатали деньги).
+        if (isQuest && data.questClaimed) {
+          throw apiError('QUEST_ALREADY_CLAIMED', 'Награда за задание уже получена.', 409, {
+            body: { questClaimed: true, amount: QUEST_REWARD },
+          });
+        }
         const usedRes = await client.query(
           `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
           [user.id],
@@ -332,8 +389,8 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
           });
         }
         await client.query('INSERT INTO deposits (user_id, amount) VALUES ($1, $2)', [user.id, value]);
-        const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
         data.balance += value;
+        if (isQuest) data.questClaimed = new Date().toISOString();
         const next = normalizeEconomy(data);
         await writeState(client, user.id, next);
         return { state: next, used: used + value, remaining: Math.max(0, depositLimit - (used + value)) };
@@ -342,6 +399,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         status: 200,
         body: {
           ok: true, amount: value, limit: depositLimit, used: out.used, remaining: out.remaining,
+          questClaimed: Boolean(out.state.questClaimed), questReward: QUEST_REWARD,
           balance: out.state.balance, economy: pickEconomy(out.state), state: out.state,
         },
       };

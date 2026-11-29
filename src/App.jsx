@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense, } from 'react';
 import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
+import { ChevronLeft } from 'lucide-react';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
 import Dashboard from './pages/Dashboard';
@@ -28,18 +29,74 @@ function PageFallback() {
   );
 }
 
+// Ключ идемпотентности сделки: повторный клик/ретрай с тем же ключом
+// не исполнится на сервере второй раз (таблица trades).
+function newClientOrderId() {
+  try {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID().replace(/-/g, '');
+  } catch { /* старые браузеры */ }
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Пока нет цены — показываем каркас страницы (а не пустой чёрный экран).
+function TradeLoading({ isSell, ticker, onBack }) {
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-[#0a0a0a]">
+      <div className="max-w-3xl mx-auto p-4 md:p-8">
+        <div className="flex items-center gap-3 mb-8">
+          <button onClick={onBack} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
+            <ChevronLeft size={24} className="text-gray-900 dark:text-white" />
+          </button>
+          <div className="flex items-center gap-2">
+            <span className="text-lg font-bold text-gray-900 dark:text-white">{isSell ? 'Продажа' : 'Покупка'}</span>
+            <span className="text-sm text-gray-500">{ticker}</span>
+          </div>
+        </div>
+        <div className="h-64 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 flex flex-col items-center justify-center gap-3">
+          <div className="w-8 h-8 border-4 border-yellow-400 border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm text-gray-500">Загружаем котировку…</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TradePage({ userData, onTrade, trackEvent }) {
   const { ticker } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
   const isSell = location.pathname.startsWith('/sell');
-  const [stock, setStock] = useState(null);
+  const symbol = String(ticker || '').toUpperCase();
+
+  // Кэш котировок: если открыли карточку на Маркете — цена уже есть,
+  // и модалка сделки появляется мгновенно (без чёрного экрана).
+  const cachedQuote = useUserStore((s) => s.quotes[symbol]);
+  const setQuotes = useUserStore((s) => s.setQuotes);
+  const [fresh, setFresh] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Синхронные ref'ы: state не успевает перерисоваться между двумя кликами.
+  const busyRef = useRef(false);
+  const attemptRef = useRef(null);
+
   useEffect(() => {
-    fetchQuotes([ticker]).then((q) => setStock(q?.[0] || null)).catch(() => setStock(null));
-  }, [ticker]);
-  if (!stock) return null;
+    let alive = true;
+    fetchQuotes([symbol])
+      .then((q) => {
+        const item = q?.[0];
+        if (!alive || !item) return;
+        setFresh(item);
+        // Обновляем кэш — следующая покупка/продажа откроется без ожидания.
+        setQuotes({ ...useUserStore.getState().quotes, [symbol]: item });
+      })
+      .catch(() => { /* остаёмся на кэше */ });
+    return () => { alive = false; };
+  }, [symbol, setQuotes]);
+
+  const freshMatches = String(fresh?.ticker || '').toUpperCase() === symbol;
+  const stock = freshMatches ? fresh : (cachedQuote?.price != null ? cachedQuote : null);
+
+  if (!stock) return <TradeLoading isSell={isSell} ticker={symbol} onBack={() => navigate(-1)} />;
 
   // Сколько штук уже есть — для продажи больше этого не дадим выбрать.
   const owned = holdingQty(userData?.portfolioStocks, stock.ticker);
@@ -58,17 +115,29 @@ function TradePage({ userData, onTrade, trackEvent }) {
       busy={busy}
       onBack={() => navigate(-1)}
       onBuy={async (s, qty) => {
+        // Двойной клик: второй запрос не уходит, пока первый не завершился.
+        if (busyRef.current) return;
         if (isSell && owned === 0) return;
+        busyRef.current = true;
+        const side = isSell ? 'sell' : 'buy';
+        if (attemptRef.current?.qty !== qty || attemptRef.current?.side !== side) {
+          attemptRef.current = { id: newClientOrderId(), qty, side };
+        }
         setError('');
         setBusy(true);
-        const r = await onTrade(s, qty, isSell ? 'sell' : 'buy');
-        setBusy(false);
-        if (!r?.ok) {
-          setError(r?.message || 'Не удалось выполнить сделку. Попробуй ещё раз.');
-          return;
+        try {
+          const r = await onTrade(s, qty, side, attemptRef.current.id);
+          if (!r?.ok) {
+            setError(r?.message || 'Не удалось выполнить сделку. Попробуй ещё раз.');
+            return;
+          }
+          attemptRef.current = null;
+          trackEvent?.(`${isSell ? 'Продажа' : 'Покупка'} ${s.ticker} x${qty}`);
+          navigate(-1);
+        } finally {
+          setBusy(false);
+          busyRef.current = false;
         }
-        trackEvent?.(`${isSell ? 'Продажа' : 'Покупка'} ${s.ticker} x${qty}`);
-        navigate(-1);
       }}
     />
   );
@@ -96,6 +165,11 @@ export default function App() {
   const touchStreak = useUserStore((s) => s.touchStreak);
   const sellStock = useUserStore((s) => s.sellStock);
   const applyEconomy = useUserStore((s) => s.applyEconomy);
+  const applyServerState = useUserStore((s) => s.applyServerState);
+
+  // Снимок серверного состояния из /api/me: прогресс глав/экзамена хранится в БД,
+  // поэтому при входе с другого устройства он должен подтянуться, а не остаться «локальным».
+  const [serverState, setServerState] = useState(null);
 
   useEffect(() => {
     if (isDark) document.documentElement.classList.add('dark');
@@ -111,6 +185,7 @@ export default function App() {
         if (data?.user) {
 
           setAuth('ok');
+          if (data.state) setServerState(data.state);
         } else {
           setAuth('required');
         }
@@ -129,6 +204,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasHydrated]);
 
+  // Один раз применяем серверный снимок прогресса (главы/экзамен/экономика).
+  // Ждём userData: локальный профиль может создаваться чуть позже ответа /api/me.
+  const serverStateAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!userData || !serverState || serverStateAppliedRef.current) return;
+    serverStateAppliedRef.current = true;
+    applyServerState(serverState);
+  }, [userData, serverState, applyServerState]);
+
   // ---- Авто-синхронизация прогресса с сервером (user_state) ----
   // Отправляем ТОЛЬКО то, что клиент вправе менять (прогресс/цели/настройки).
   // Баланс, портфель, deals, наряды и sandboxAccountId считает сервер:
@@ -136,7 +220,7 @@ export default function App() {
   const SYNC_FIELDS = [
     'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
     'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
-    'tournamentBestPlace', 'friendInvites', 'analytics',
+    'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
   ];
   const lastSyncRef = useRef('');
   const syncTimerRef = useRef(null);
@@ -180,6 +264,20 @@ export default function App() {
     syncOutfits();
   };
 
+  // После входа/регистрации подтягиваем серверный прогресс (главы/экзамен),
+  // а не только ставим auth=ok: иначе прогресс оставался из локального кэша.
+  const handleAuthed = async () => {
+    setAuth('ok');
+    try {
+      const data = await getMe();
+      if (data?.user && data.state) {
+        // Новый вход — снимок применяем заново (мог быть уже применён в этой сессии).
+        serverStateAppliedRef.current = false;
+        setServerState(data.state);
+      }
+    } catch { /* офлайн — локальный кэш остаётся */ }
+  };
+
   const openRealAccount = async () => {
     try {
       const accountId = await openSandboxAccount();
@@ -196,15 +294,17 @@ export default function App() {
   // Единая точка исполнения сделки. Сначала СЕРВЕР (/api/trade): только он считает
   // цену по котировке MOEX, баланс, портфель — в транзакции и с журналом в БД.
   // Клиент присылает тикер/кол-во, но не цену и не итог.
-  const tradeAction = async (stock, qty = 1, side = 'buy') => {
+  const tradeAction = async (stock, qty = 1, side = 'buy', clientOrderId = null) => {
     const ticker = String(stock?.ticker || '').toUpperCase();
     const count = Math.max(1, Math.floor(Number(qty) || 1));
     const unit = Number(stock?.priceExact ?? stock?.price) || 0;
     try {
-      const r = side === 'sell' ? await sellShares(ticker, count) : await buyShares(ticker, count);
+      const r = side === 'sell'
+        ? await sellShares(ticker, count, clientOrderId)
+        : await buyShares(ticker, count, clientOrderId);
       if (r?.economy) applyEconomy(r.economy);
       syncOutfits();
-      return { ok: true, economy: r?.economy || null, price: r?.price ?? unit, qty: r?.qty ?? count };
+      return { ok: true, economy: r?.economy || null, price: r?.price ?? unit, qty: r?.qty ?? count, replayed: r?.replayed === true };
     } catch (e) {
       // Аккаунты выключены на сервере (нет БД/JWT) — режим локальной разработки:
       // считаем в IndexedDB, чтобы игра оставалась работоспособной.
@@ -235,7 +335,7 @@ export default function App() {
         <Onboarding />
       ) : auth === 'required' ? (
         /* 2. Если онбординг пройден, но не авторизован — Auth. */
-        <Auth onAuthed={() => { setAuth('ok'); }} />
+        <Auth onAuthed={handleAuthed} />
       ) : !userData ? (
         /* 3. Данных ещё нет — эффект выше создаст локальный профиль (без цикла онбординга). */
         <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-[#121212]' : 'bg-gray-50'}`}>

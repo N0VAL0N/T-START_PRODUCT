@@ -31,6 +31,9 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
   // Ключ «эпизода»: не даём повторно дёрнуть сервер при ре-рендерах/StrictMode,
   // пока модалку не закрыли и не открыли заново.
   const loadedKeyRef = useRef(null);
+  // Защита от двойного клика по кнопкам пополнения/награды: state не успевает
+  // перерисоваться между двумя кликами, поэтому блокируем синхронно.
+  const actionRef = useRef(false);
 
   // Подгружаем статус лимита при открытии (прошлый остаток мог устареть).
   useEffect(() => {
@@ -45,7 +48,12 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
     setTaskClaimed(false);
     setLoading(true);
     fetchDepositLimit(userId)
-      .then((s) => { if (!cancelled) setStatus(s); })
+      .then((s) => {
+        if (cancelled) return;
+        setStatus(s);
+        // Награда за задание одноразовая: сервер помнит, что уже выдал её.
+        setTaskClaimed(Boolean(s?.questClaimed));
+      })
       .catch(() => { if (!cancelled) setStatus({ limit: 5000, used: 0, remaining: 5000 }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -63,7 +71,8 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
 
   const applyDeposit = async (amount, reason) => {
     const value = Math.round(Number(amount) || 0);
-    if (value <= 0) return;
+    if (value <= 0 || actionRef.current) return;
+    actionRef.current = true;
     setError('');
     setLoading(true);
     try {
@@ -81,14 +90,39 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
         setError(e.message || 'Не удалось пополнить баланс.');
       }
     } finally {
+      actionRef.current = false;
       setLoading(false);
     }
   };
 
+  // Награда за задание: сумму задаёт сервер, клейм одноразовый (409 на повтор).
   const claimTask = async () => {
-    if (taskClaimed) return;
-    await applyDeposit(QUEST_REWARD, 'quest');
-    setTaskClaimed(true);
+    if (taskClaimed || actionRef.current) return;
+    actionRef.current = true;
+    setError('');
+    setLoading(true);
+    try {
+      const res = await requestDeposit(userId, QUEST_REWARD, 'quest');
+      const amount = Number(res?.amount) || QUEST_REWARD;
+      setStatus({ limit: res.limit, used: res.used, remaining: res.remaining, questClaimed: true });
+      setDone({ amount, remaining: res.remaining });
+      setTaskClaimed(true);
+      onDeposit?.(amount, res);
+      trackEvent?.(`Получена награда за задание ${amount} ₽`);
+    } catch (e) {
+      if (e.code === 'QUEST_ALREADY_CLAIMED') {
+        setTaskClaimed(true);
+        setError('Награда за задание уже получена — повторно её не выдают.');
+      } else if (e.code === 'DEPOSIT_LIMIT_EXCEEDED') {
+        setStatus((s) => ({ ...(s || { limit }), remaining: e.status?.remaining ?? 0 }));
+        setError(e.message || `Дневной лимит исчерпан. Доступно: ${remaining} ₽.`);
+      } else {
+        setError(e.message || 'Не удалось получить награду.');
+      }
+    } finally {
+      actionRef.current = false;
+      setLoading(false);
+    }
   };
 
   return (

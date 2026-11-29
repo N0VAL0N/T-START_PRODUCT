@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  START_BALANCE, MAX_ANALYTICS, MAX_HOLDING_ROWS, holdingQty,
+  START_BALANCE, MAX_ANALYTICS, MAX_HOLDING_ROWS, QUEST_REWARD, holdingQty,
   normalizeEconomy, pickEconomy, splitPatch, deriveOutfits,
 } from '../state.mjs';
 
@@ -130,3 +130,24 @@ test('pickEconomy: отдаёт только экономический срез
   assert.equal(eco.portfolio, 200);
   assert.equal(eco.portfolioStocks[0].qty, 2);
 });
+
+test('экзамен по акции: examPassed принимается только как true', () => {
+  assert.equal(splitPatch({ examPassed: true }).allowed.examPassed, true);
+  assert.equal(splitPatch({ examPassed: 'yes' }).allowed.examPassed, false);
+  assert.equal(splitPatch({ examPassed: 1 }).allowed.examPassed, false);
+  // Экономику через examPassed не подделать — поле не входит в серверные ключи.
+  assert.deepEqual(splitPatch({ examPassed: true, balance: 999999 }).forbidden, ['balance']);
+});
+
+test('normalizeEconomy: прогресс (экзамен, квест) переживает нормализацию', () => {
+  const s = normalizeEconomy({ balance: 2000, examPassed: true, questClaimed: '2026-01-01T00:00:00.000Z' });
+  assert.equal(s.examPassed, true);
+  assert.equal(s.questClaimed, '2026-01-01T00:00:00.000Z');
+  // questClaimed клиенту присылать нельзя — иначе награду можно «разблокировать».
+  assert.deepEqual(splitPatch({ questClaimed: null }).allowed, {});
+});
+
+test('QUEST_REWARD — константа сервера (клиент не выбирает сумму)', () => {
+  assert.equal(QUEST_REWARD, 1000);
+});
+

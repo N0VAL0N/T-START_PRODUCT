@@ -11,13 +11,15 @@ export const START_BALANCE = 1000;      // стартовый капитал н�
 export const MAX_ANALYTICS = 50;        // столько последних событий храним
 export const MAX_HOLDING_ROWS = 500;    // предохранитель по числу строк портфеля
 export const MAX_SHARES_PER_TRADE = 500;
+// Награда за задание дня. Сумму задаёт СЕРВЕР: клиент не может попросить больше.
+export const QUEST_REWARD = 1000;
 
 // Поля, которые клиент присылает сам: прогресс, настройки, локальная аналитика.
 // Экономики (деньги, портфель, права на наряды) здесь НЕТ.
 export const CLIENT_STATE_KEYS = [
   'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
   'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
-  'tournamentBestPlace', 'friendInvites', 'analytics',
+  'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
 ];
 
 // Поля, которыми распоряжается только сервер (сделки/пополнения/песочница).
@@ -145,6 +147,8 @@ export function sanitizeClientPatch(input) {
       .filter((f) => f.name);
   }
   if ('analytics' in input) out.analytics = capAnalytics(input.analytics);
+  // Экзамен по акции: пройден или нет. Одно поле вместо ручного «дочитывания» глав.
+  if ('examPassed' in input) out.examPassed = input.examPassed === true;
 
   return out;
 }

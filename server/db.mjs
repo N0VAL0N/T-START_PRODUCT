@@ -6,6 +6,7 @@
 // Схема (создаётся один раз при первом обращении):
 //   users      (id UUID PK, username TEXT UNIQUE, pass_hash TEXT, created_at)
 //   user_state (user_id UUID PK REFERENCES users, data JSONB, updated_at)
+//   trades     (id PK, user_id, client_order_id, ticker, side, qty, price, created_at)
 //
 // Разделение «защищаемое/локальное»: в user_state лежит только то, что нужно
 // защищать (капитал, портфель, достижения, champion/права на костюмы). Тема,
@@ -94,6 +95,27 @@ export function ensureSchema() {
       `);
       await pool.query(`
         CREATE INDEX IF NOT EXISTS deposits_user_day_idx ON deposits (user_id, day);
+      `);
+      // Журнал сделок. Две задачи:
+      //  1) идемпотентность: повторный запрос с тем же client_order_id НЕ исполняется
+      //     второй раз (двойной клик/ретрай после таймаута);
+      //  2) история сделок пользователя (в т.ч. для будущих экранов).
+      // UNIQUE с NULL в PostgreSQL допускает много строк без ключа (старые клиенты).
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS trades (
+          id              BIGSERIAL PRIMARY KEY,
+          user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          client_order_id TEXT,
+          ticker          TEXT NOT NULL,
+          side            TEXT NOT NULL,
+          qty             INTEGER NOT NULL,
+          price           INTEGER NOT NULL,
+          created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+          UNIQUE (user_id, client_order_id)
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS trades_user_created_idx ON trades (user_id, created_at DESC);
       `);
       return true;
     } catch (e) {

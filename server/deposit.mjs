@@ -1,6 +1,10 @@
+import { QUEST_REWARD } from './state.mjs';
+
 export function createDeposit({ config }) {
   const DEPOSIT_DAILY_LIMIT = config.DEPOSIT_DAILY_LIMIT;
   const depositUsage = new Map();
+  // Одноразовая награда за задание (режим без БД): кто уже забрал.
+  const questClaimed = new Set();
   const todayKey = () => new Date().toISOString().slice(0, 10);
 
   function getDepositStatus(userId) {
@@ -8,7 +12,13 @@ export function createDeposit({ config }) {
     const rec = depositUsage.get(key);
     const today = todayKey();
     const used = rec && rec.date === today ? rec.used : 0;
-    return { limit: DEPOSIT_DAILY_LIMIT, used, remaining: Math.max(0, DEPOSIT_DAILY_LIMIT - used) };
+    return {
+      limit: DEPOSIT_DAILY_LIMIT,
+      used,
+      remaining: Math.max(0, DEPOSIT_DAILY_LIMIT - used),
+      questClaimed: questClaimed.has(key),
+      questReward: QUEST_REWARD,
+    };
   }
 
   function registerDeposit(userId, amount) {
@@ -27,5 +37,17 @@ export function createDeposit({ config }) {
     return { limit: DEPOSIT_DAILY_LIMIT, used: used + value, remaining: Math.max(0, DEPOSIT_DAILY_LIMIT - (used + value)) };
   }
 
-  return { getDepositStatus, registerDeposit };
+  /**
+   * Награда за задание (fallback без БД). Сумму задаёт сервер, клейм — один раз.
+   * Повтор → Error('QUEST_ALREADY_CLAIMED').
+   */
+  function claimQuest(userId) {
+    const key = String(userId || 'anon');
+    if (questClaimed.has(key)) throw new Error('QUEST_ALREADY_CLAIMED');
+    const status = registerDeposit(key, QUEST_REWARD);
+    questClaimed.add(key);
+    return { ok: true, amount: QUEST_REWARD, questClaimed: true, questReward: QUEST_REWARD, ...status };
+  }
+
+  return { getDepositStatus, registerDeposit, claimQuest };
 }

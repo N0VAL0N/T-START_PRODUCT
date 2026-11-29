@@ -30,9 +30,13 @@ export const putState = (patch) => call('/state', { method: 'PUT', body: patch }
 
 // ---------- деньги: единственный способ изменить баланс ----------
 // Цену и итоговую экономику считает сервер; клиент присылает только тикер/кол-во.
-export const trade = (ticker, qty, side) => call('/trade', { method: 'POST', body: { ticker, qty, side } });
-export const buyShares = (ticker, qty = 1) => trade(ticker, qty, 'buy');
-export const sellShares = (ticker, qty = 1) => trade(ticker, qty, 'sell');
+// clientOrderId — ключ идемпотентности: повтор с тем же ключом не исполнит сделку дважды.
+export const trade = (ticker, qty, side, clientOrderId = null) => call('/trade', {
+  method: 'POST',
+  body: { ticker, qty, side, ...(clientOrderId ? { clientOrderId } : {}) },
+});
+export const buyShares = (ticker, qty = 1, clientOrderId = null) => trade(ticker, qty, 'buy', clientOrderId);
+export const sellShares = (ticker, qty = 1, clientOrderId = null) => trade(ticker, qty, 'sell', clientOrderId);
 
 // Пополнение (журнал в БД + дневной лимит на сервере) и статус лимита.
 export const deposit = (amount) => call('/deposit', { method: 'POST', body: { amount } });

@@ -48,11 +48,11 @@
 | Эндпоинт | Что делает |
 |---|---|
 | `POST /api/auth/register` / `login` / `logout` | сессия в httpOnly-cookie; пароль — не в открытом виде (хэш) |
-| `GET /api/me` | текущий профиль: `state` + `economy` (портфель всегда нормализован) |
-| `PUT /api/state` | только «косметика» (цель, главы, настройки); экономическое поле → `403 FORBIDDEN_FIELD` |
-| `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL` |
-| `POST /api/deposit` | виртуальные рубли в рамках дневного лимита; лимит считается по таблице `deposits` |
-| `GET /api/deposit/limit` | `{ limit, used, remaining, byDb }` |
+| `GET /api/me` | текущий профиль: `state` + `economy` (портфель всегда нормализован). Клиент применяет снимок (`applyServerState`), поэтому главы/экзамен восстанавливаются из БД, а не из кэша браузера |
+| `PUT /api/state` | только «косметика» (цель, главы, настройки, `examPassed`); экономическое поле → `403 FORBIDDEN_FIELD` |
+| `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty, side?, clientOrderId? }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL`. Повтор с тем же `clientOrderId` не исполняется второй раз (`replayed: true`, исходная цена/кол-во) — журнал в таблице `trades` |
+| `POST /api/deposit` | виртуальные рубли в рамках дневного лимита; лимит считается по таблице `deposits`. `reason: 'quest'` — награда за задание: сумма фиксирована сервером (`QUEST_REWARD = 1000`), клейм одноразовый (`409 QUEST_ALREADY_CLAIMED`) |
+| `GET /api/deposit/limit` | `{ limit, used, remaining, byDb, questClaimed, questReward }` |
 
 Модель портфеля: **одна строка на тикер** `{ ticker, name, price = средняя цена покупки, qty }`.
 Старые записи без `qty` считаются одной штукой — и на сервере (`state.mjs`), и на клиенте
@@ -146,8 +146,9 @@ npm run build   # прод-сборка фронта
 
 Интеграционный тест (`server/tests/api.db.test.mjs`) поднимает настоящий `server/index.mjs`
 на свободном порту, создаёт временного пользователя и проверяет пополнение → дневной лимит →
-`PUT /api/state` с `balance` (403) → сохранение косметики, а в конце удаляет пользователя.
-По умолчанию он **пропускается**; чтобы включить:
+награду за задание (одноразово, сумма от сервера) → сохранение глав/`examPassed` в БД →
+`PUT /api/state` с `balance` (403) → идемпотентность сделки (`replayed: true`, без второго
+списания), а в конце удаляет пользователя. По умолчанию он **пропускается**; чтобы включить:
 
 ```bash
 RUN_DB_TESTS=1 npm test                     # bash

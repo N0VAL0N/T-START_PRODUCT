@@ -95,6 +95,8 @@ function normalizeUserData(data) {
     unlockedOutfits: Array.isArray(data.unlockedOutfits) ? data.unlockedOutfits : initialOutfits(),
     // Лучшее место в дружеском вызове (1 = победа → открывает наряд «Чемпион»).
     tournamentBestPlace: Number(data.tournamentBestPlace) || null,
+    // Экзамен по акции: сдан → все блоки карточки бумаги открыты без путешествия.
+    examPassed: data.examPassed === true,
   };
 }
 
@@ -325,6 +327,57 @@ export const useUserStore = create(
               ]),
             },
           };
+        }),
+
+      // Экзамен по акции сдан: открываем все блоки карточки бумаги (без путешествия).
+      // Прогресс глав при этом остаётся честным — это отдельный флаг.
+      unlockExam: () =>
+        set((s) => {
+          if (!s.userData || s.userData.examPassed) return s;
+          return {
+            userData: {
+              ...s.userData,
+              examPassed: true,
+              analytics: capAnalytics([
+                ...(s.userData.analytics || []),
+                { time: new Date().toLocaleTimeString(), event: 'Сдан экзамен по акции' },
+              ]),
+            },
+          };
+        }),
+
+      // Применяем снимок с сервера (/api/me) после входа/перезагрузки.
+      // Прогресс (главы, экзамен) восстанавливаем из БД, а не из IndexedDB:
+      // иначе на новом устройстве/после очистки кэша всё выглядело «локальным».
+      applyServerState: (state) =>
+        set((s) => {
+          if (!s.userData || !state || typeof state !== 'object') return s;
+          const next = { ...s.userData };
+
+          // Экономика: сервер — источник правды.
+          for (const key of ECONOMY_FIELDS) {
+            if (state[key] !== undefined) next[key] = state[key];
+          }
+
+          // Главы объединяем (а не перезаписываем): локальный прогресс, ещё не
+          // доехавший до сервера, не должен потеряться.
+          const toIds = (list) => (Array.isArray(list) ? list.map(Number).filter((n) => Number.isFinite(n)) : []);
+          const serverChapters = toIds(state.chaptersDone);
+          const localChapters = toIds(next.chaptersDone);
+          next.chaptersDone = [...new Set([...serverChapters, ...localChapters])].sort((a, b) => a - b);
+          if (state.examPassed === true) next.examPassed = true;
+
+          // Остальной некритичный прогресс/настройки берём с сервера как есть.
+          const CLIENT_KEYS = [
+            'achievements', 'champion', 'daysStreak', 'lastStreakDate', 'goal', 'goalSum',
+            'accountMode', 'cardMask', 'activeOutfit', 'tournamentBestPlace', 'friendInvites',
+          ];
+          for (const key of CLIENT_KEYS) {
+            if (state[key] !== undefined) next[key] = state[key];
+          }
+          if (Array.isArray(state.analytics)) next.analytics = capAnalytics(state.analytics);
+
+          return { userData: next };
         }),
 
       // Замена части userData (для Tournament и точечных обновлений).

@@ -1,25 +1,30 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown } from 'lucide-react';
+import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown, GraduationCap, CheckCircle2 } from 'lucide-react';
 import { createChart, CandlestickSeries } from 'lightweight-charts';
 import { fmtPrice, fmtChange } from '../utils/format';
 import { holdingQty } from '../utils/portfolio';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
+import StockExam from '../components/StockExam';
+import { useUserStore } from '../store/userStore';
 import { fetchQuotes } from '../api/invest/quotes';
 import { fetchCandles } from '../api/invest/candles';
 import { fetchBrand } from '../api/invest/brand';
 
 // --- СВЕЧНОЙ ГРАФИК (Lightweight Charts) ---
-const CandleChart = ({ data }) => {
+// График создаётся ОДИН раз, а смена таймфрейма только обновляет данные:
+// поэтому страница не «перезагружается» и график не мигает.
+const CandleChart = ({ data, interval }) => {
   const chartContainerRef = useRef(null);
   const chartRef = useRef(null);
+  const seriesRef = useRef(null);
 
   useEffect(() => {
-    if (!chartContainerRef.current || !data || data.length === 0) return;
+    const el = chartContainerRef.current;
+    if (!el) return undefined;
 
-    // Создаем график
-    const chart = createChart(chartContainerRef.current, {
+    const chart = createChart(el, {
       layout: {
         background: { color: 'transparent' },
         textColor: '#9CA3AF',
@@ -28,8 +33,8 @@ const CandleChart = ({ data }) => {
         vertLines: { color: 'rgba(255, 255, 255, 0.05)' },
         horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
       },
-      width: chartContainerRef.current.clientWidth,
-      height: 200,
+      width: el.clientWidth,
+      height: 220,
       timeScale: {
         borderColor: 'rgba(255, 255, 255, 0.1)',
       },
@@ -43,79 +48,151 @@ const CandleChart = ({ data }) => {
       wickDownColor: '#ef4444',
     });
 
-
-    // Преобразуем данные из API в формат Lightweight Charts
-    const formattedData = data.map(c => ({
-      time: new Date(c.time).toISOString().split('T')[0], // YYYY-MM-DD
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-    })).sort((a, b) => new Date(a.time) - new Date(b.time));
-
-    candlestickSeries.setData(formattedData);
-    chart.timeScale().fitContent();
     chartRef.current = chart;
+    seriesRef.current = candlestickSeries;
+
+    const resize = () => chart.applyOptions({ width: el.clientWidth });
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(resize);
+      observer.observe(el);
+    } else {
+      window.addEventListener('resize', resize);
+    }
 
     return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', resize);
       chart.remove();
+      chartRef.current = null;
+      seriesRef.current = null;
     };
-  }, [data]);
+  }, []);
 
-  return <div ref={chartContainerRef} className="w-full" />;
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series || !Array.isArray(data) || data.length === 0) return;
+
+    // Часовые свечи нельзя приводить к 'YYYY-MM-DD' — они схлопнутся в одну точку.
+    // Для интрадей используем UNIX-секунды, для дневных/недельных — дату.
+    const intraday = interval === 'CANDLE_INTERVAL_HOUR';
+    const pad = (n) => String(n).padStart(2, '0');
+    const byTime = new Map();
+
+    for (const c of data) {
+      const ts = new Date(c.time).getTime();
+      if (!Number.isFinite(ts)) continue;
+      const d = new Date(ts);
+      // Дату берём в UTC — брокер отдаёт начало торгового дня в UTC, иначе
+      // в отрицательных часовых поясах свеча «съезжала» бы на день назад.
+      const time = intraday
+        ? Math.floor(ts / 1000)
+        : `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+      byTime.set(time, { ts, time, open: c.open, high: c.high, low: c.low, close: c.close });
+    }
+
+    const rows = [...byTime.values()]
+      .sort((a, b) => a.ts - b.ts)
+      .map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+
+    if (rows.length === 0) return;
+    series.setData(rows);
+    chartRef.current?.timeScale().fitContent();
+  }, [data, interval]);
+
+  return <div ref={chartContainerRef} className="w-full" style={{ height: 220 }} />;
 };
 
 // --- ОСНОВНОЙ КОМПОНЕНТ ---
 export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp, onClose }) {
   const params = useParams();
-  const ticker = tickerProp || params.ticker;
+  const ticker = String(tickerProp || params.ticker || '').toUpperCase();
   const navigate = useNavigate();
-  const [stock, setStock] = useState(null);
-  const [candles, setCandles] = useState(null);
-  const [brand, setBrand] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [timeframe, setTimeframe] = useState('month');
+  const setQuotes = useUserStore((s) => s.setQuotes);
+  const unlockExam = useUserStore((s) => s.unlockExam);
 
-    const chaptersDone = (userData?.chaptersDone || []).map(Number);
+  const chaptersDone = (userData?.chaptersDone || []).map(Number);
+  const examPassed = userData?.examPassed === true;
   // Разблокировки по номерам глав (chaptersDone хранит числовые id):
   // 1 — Тайна первого счёта, 2 — Куда текут реки денег, 3 — Безопасная гавань,
   // 4 — Почему меняется цена?, 5 — Как и когда продавать?
-  const riskUnlocked = chaptersDone.includes(3);
-  const chartUnlocked = chaptersDone.includes(4);
-  const portfolioUnlocked = chaptersDone.includes(1);
-  const companyUnlocked = chaptersDone.includes(2);
-  const buyUnlocked = chaptersDone.includes(1);
-  const sellUnlocked = chaptersDone.includes(5);
+  // Сданный экзамен открывает всё сразу — главы при этом остаются честными.
+  const unlockedBy = (chapterId) => examPassed || chaptersDone.includes(chapterId);
+  const riskUnlocked = unlockedBy(3);
+  const chartUnlocked = unlockedBy(4);
+  const portfolioUnlocked = unlockedBy(1);
+  const companyUnlocked = unlockedBy(2);
+  const buyUnlocked = unlockedBy(1);
+  const sellUnlocked = unlockedBy(5);
 
+  // Котировка уже могла быть загружена на Маркете — открываем карточку мгновенно.
+  const cachedQuote = useUserStore((s) => s.quotes[ticker]);
+
+  const [stock, setStock] = useState(cachedQuote?.price != null ? cachedQuote : null);
+  const [candles, setCandles] = useState(null);
+  const [candleInterval, setCandleInterval] = useState('CANDLE_INTERVAL_DAY');
+  const [brand, setBrand] = useState(null);
+  // Флаг «котировка уже загружалась» (не путать с «есть цена»): так мы отличаем
+  // «ещё грузим» от «тикера нет».
+  const [stockLoaded, setStockLoaded] = useState(cachedQuote?.price != null);
+  // Какой таймфрейм сейчас грузится: null — ничего не ждём.
+  const [pendingTimeframe, setPendingTimeframe] = useState(chartUnlocked ? 'month' : null);
+  const [timeframe, setTimeframe] = useState('month');
+  const [examOpen, setExamOpen] = useState(false);
+  const candlesLoading = pendingTimeframe !== null;
+
+  // 1. Котировка: один раз на тикер. Кладём в общий кэш, чтобы /buy открывался мгновенно.
   useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-        // 1. Котировка
-        const quotes = await fetchQuotes([ticker]);
-        setStock(quotes?.[0] || null);
+    let alive = true;
+    fetchQuotes([ticker])
+      .then((quotes) => {
+        if (!alive) return;
+        const item = quotes?.[0] || null;
+        setStock(item);
+        if (item) setQuotes({ ...useUserStore.getState().quotes, [ticker]: item });
+      })
+      .catch(() => { if (alive) setStock(null); })
+      .finally(() => { if (alive) setStockLoaded(true); });
+    return () => { alive = false; };
+  }, [ticker, setQuotes]);
 
-        // 2. Свечи (только если разблокировано)
-        if (chartUnlocked) {
-          const candlesData = await fetchCandles(ticker, timeframe);
-          setCandles(candlesData);
-        }
+  // 2. О компании — отдельно от графика, чтобы смена таймфрейма не трогала блок.
+  useEffect(() => {
+    if (!companyUnlocked) return undefined;
+    let alive = true;
+    fetchBrand(ticker)
+      .then((b) => { if (alive) setBrand(b); })
+      .catch(() => { if (alive) setBrand(null); });
+    return () => { alive = false; };
+  }, [ticker, companyUnlocked]);
 
-        // 3. Бренд (только если разблокировано)
-        if (companyUnlocked) {
-          const brandData = await fetchBrand(ticker);
-          setBrand(brandData);
-        }
-      } catch (e) {
-        console.error('Ошибка загрузки:', e);
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
-  }, [ticker, chartUnlocked, companyUnlocked, timeframe]);
+  // 3. Свечи: смена таймфрейма грузит только график. Старые свечи остаются
+  //    на экране (с полупрозрачной подложкой), страница не «перезагружается».
+  useEffect(() => {
+    if (!chartUnlocked) return undefined;
+    let alive = true;
+    fetchCandles(ticker, timeframe)
+      .then((res) => {
+        if (!alive) return;
+        setCandles(res.candles);
+        setCandleInterval(res.interval);
+      })
+      .catch(() => { /* оставляем предыдущий график */ })
+      .finally(() => { if (alive) setPendingTimeframe(null); });
+    return () => { alive = false; };
+  }, [ticker, chartUnlocked, timeframe]);
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" /></div>;
+  // Смена таймфрейма — обычный обработчик: индикатор загрузки включается сразу,
+  // а страница остаётся на месте (никакого полноэкранного спиннера).
+  const chooseTimeframe = (tf) => {
+    if (tf === timeframe) return;
+    setPendingTimeframe(tf);
+    setTimeframe(tf);
+  };
+
+  if (!stock && !stockLoaded) {
+    return <div className="min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" /></div>;
+  }
   if (!stock) return <div className="min-h-screen flex items-center justify-center">Акция не найдена</div>;
 
   return (
@@ -143,6 +220,31 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           )}
         </div>
 
+        {/* Экзамен по акции: открывает все блоки без путешествия */}
+        {examPassed ? (
+          <div className="mb-6 flex items-center gap-2 p-3 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 text-xs">
+            <CheckCircle2 size={16} className="shrink-0" /> Экзамен сдан — все блоки и кнопки открыты.
+          </div>
+        ) : (
+          <div className="mb-6 p-4 rounded-2xl border border-yellow-500/30 bg-gradient-to-r from-yellow-50 to-orange-50 dark:from-[#2a2416] dark:to-[#2a1f16]">
+            <div className="flex items-start gap-3 mb-3">
+              <GraduationCap size={22} className="text-yellow-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-bold text-gray-900 dark:text-white">Экзамен по акции</p>
+                <p className="text-xs text-gray-500">
+                  Ответь на 3 вопроса без ошибок — и все блоки и кнопки откроются сразу, без путешествия.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setExamOpen(true)}
+              className="w-full bg-yellow-400 text-black font-bold py-2.5 rounded-xl hover:bg-yellow-500 transition-colors"
+            >
+              Пройти экзамен
+            </button>
+          </div>
+        )}
+
         {/* Блок 2: Риск (заглушка) */}
                 {riskUnlocked ? (
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
@@ -166,7 +268,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
               {['day', 'week', 'month', 'year'].map((tf) => (
                 <button
                   key={tf}
-                  onClick={() => setTimeframe(tf)}
+                  onClick={() => chooseTimeframe(tf)}
                   className={`px-4 py-1.5 rounded-full text-xs font-medium ${
                     timeframe === tf ? 'bg-yellow-400 text-black' : 'bg-white dark:bg-[#1e1e1e] text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
                   }`}
@@ -175,11 +277,20 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
                 </button>
               ))}
             </div>
-            <div className="bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-100 dark:border-gray-800 p-4">
-              {candles && candles.length > 0 ? (
-                <CandleChart data={candles} />
-              ) : (
-                <div className="h-[200px] flex items-center justify-center text-gray-400">Нет данных</div>
+            <div className="relative bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-100 dark:border-gray-800 p-4">
+              <div className={`transition-opacity duration-300 ${candlesLoading ? 'opacity-40' : 'opacity-100'}`}>
+                {candles && candles.length > 0 ? (
+                  <CandleChart data={candles} interval={candleInterval} />
+                ) : (
+                  <div className="flex items-center justify-center text-gray-400" style={{ height: 220 }}>
+                    {candlesLoading ? 'Загружаем свечи…' : 'Нет данных'}
+                  </div>
+                )}
+              </div>
+              {candlesLoading && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <Loader2 size={22} className="animate-spin text-yellow-500" />
+                </div>
               )}
             </div>
           </div>
@@ -250,11 +361,23 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           <div className="mt-4 p-4 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
             <Lock size={20} className="text-yellow-500 mx-auto mb-1" />
             <p className="text-sm text-gray-500">Кнопки торговли откроются после историй «Тайна первого счёта» и «Как и когда продавать»</p>
+            {!examPassed && (
+              <button onClick={() => setExamOpen(true)} className="mt-2 text-xs font-bold text-yellow-600 underline">
+                или пройди экзамен — откроются сразу
+              </button>
+            )}
           </div>
         )}
 
         <p className="text-[10px] text-gray-400 text-center mt-3">Демо-данные, не актуальные котировки. Не является ИИР.</p>
       </div>
+
+      {/* Экзамен: мини-тест, открывающий все блоки */}
+      <StockExam
+        open={examOpen}
+        onClose={() => setExamOpen(false)}
+        onPass={unlockExam}
+      />
 
       {/* Плавающий маскот */}
       <div className="fixed bottom-24 right-6 z-40">

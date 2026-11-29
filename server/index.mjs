@@ -203,7 +203,9 @@ async function handler(req, res) {
       if (tooMany(res, moneyLimiter, `trade:${clientIp(req)}`)) return;
       const body = await readBody(req);
       const side = path.endsWith('/sell') ? 'sell' : path.endsWith('/buy') ? 'buy' : body?.side;
-      const r = await accounts.applyTrade(req, { ticker: body?.ticker, qty: body?.qty, side });
+      const r = await accounts.applyTrade(req, {
+        ticker: body?.ticker, qty: body?.qty, side, clientOrderId: body?.clientOrderId,
+      });
       return send(res, r.status, r.body);
     }
 
@@ -295,10 +297,31 @@ async function handler(req, res) {
       const body = await readBody(req);
       if (accounts.enabled) {
         // Начисление на баланс + проверка дневного лимита — в одной транзакции.
-        const r = await accounts.applyDeposit(req, { amount: body?.amount });
+        const r = await accounts.applyDeposit(req, { amount: body?.amount, reason: body?.reason });
         return send(res, r.status, r.body);
       }
       const userId = body?.userId || 'anon';
+      // Награда за задание: одноразовая, сумму задаёт сервер.
+      if (body?.reason === 'quest') {
+        try {
+          return send(res, 200, deposit.claimQuest(userId));
+        } catch (e) {
+          if (e.message === 'QUEST_ALREADY_CLAIMED') {
+            return send(res, 409, {
+              ok: false, error: 'QUEST_ALREADY_CLAIMED',
+              message: 'Награда за задание уже получена.', questClaimed: true,
+            });
+          }
+          if (e.message === 'DEPOSIT_LIMIT_EXCEEDED') {
+            return send(res, 429, {
+              ok: false, error: 'DEPOSIT_LIMIT_EXCEEDED',
+              message: `Дневной лимит пополнений (${config.DEPOSIT_DAILY_LIMIT} ₽) исчерпан.`,
+              ...deposit.getDepositStatus(userId),
+            });
+          }
+          throw e;
+        }
+      }
       const amount = Math.round(Number(body?.amount) || 0);
       if (amount <= 0) return send(res, 400, { ok: false, error: 'BAD_AMOUNT', ...deposit.getDepositStatus(userId) });
       try {
