@@ -15,6 +15,20 @@
 
 Текущее состояние и план работ — [`docs/plan-next.md`](docs/plan-next.md).
 
+## Что нового (29 ноября 2026)
+
+- **Свечи.** `/api/invest/candles` отдаёт `{ candles, interval }` с адекватными диапазонами:
+  день — 7 дней по часам, неделя — 45 дней, месяц — 120 дней, год — 730 дней по неделям.
+  Смена таймфрейма больше не пересоздаёт график: меняются только данные (`setData` + `fitContent`).
+- **Торговля без чёрного экрана.** `/buy/:ticker` и `/sell/:ticker` открываются по кэшу котировок
+  из стора (наполняется на Маркете/в карточке), свежая цена догружается в фоне.
+- **Прогресс — из БД.** `state` из `/api/me` применяется на клиенте (`applyServerState`): главы и
+  `examPassed` восстанавливаются из `user_state`, а не из кэша браузера. Работает и после входа.
+- **Экзамен по акции** в карточке бумаги (`StockExam`): сдача без ошибок открывает все блоки и
+  кнопки торговли без прохождения истории, главы остаются честными.
+- **Экономика.** Награда за задание одноразовая и серверная (`QUEST_REWARD = 1000`,
+  `409 QUEST_ALREADY_CLAIMED` на повтор); сделки идемпотентны по `clientOrderId` (таблица `trades`).
+
 ---
 
 ## server/ — бэкенд (Node, без фреймворка)
@@ -25,9 +39,9 @@
 | `config.mjs` | Загрузка `.env` и переменных окружения (ключи, лимиты, порт, флаги). |
 | `tls.mjs` | Настройка HTTPS и сертификатов (Минцифры), если заданы. |
 | `auth.mjs` | Регистрация/вход/выход и сессия в httpOnly-cookie (HMAC-JWT на `JWT_SECRET`). Без `JWT_SECRET` аккаунты выключены (fail-closed). |
-| `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки, пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
-| `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`). Её же покрывают тесты. |
-| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы, `withTransaction`. Нет `DATABASE_URL` — аккаунты отключаются, остальное работает. |
+| `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки (идемпотентные по `clientOrderId`), пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
+| `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`), константы `QUEST_REWARD`, `MAX_HOLDING_ROWS`. Её же покрывают тесты. |
+| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы (`users`, `user_state`, `deposits`, `sandbox_accounts`, `trades` с `UNIQUE (user_id, client_order_id)`), `withTransaction`. Нет `DATABASE_URL` — аккаунты отключаются, остальное работает. |
 | `errors.mjs` | Единый формат ошибок: `apiError` (`code` → HTTP-статус) и `toHttpError` (детали 5xx наружу не уходят). |
 | `ratelimit.mjs` | Лимитеры по ключу (IP/пользователь): AI-чат и денежные ручки. |
 | `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку. |
@@ -37,7 +51,7 @@
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты экономики (`npm test`): `state`, `trade`, `portfolio` — без БД и сети; `api.db` — интеграционный (по умолчанию skip, см. «Тесты»). |
+| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio` — экономика без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db` — интеграционный (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -66,7 +80,7 @@
 | Файл | Что делает |
 |------|------------|
 | `main.jsx` | Монтирует `<App/>`, подключает стили. |
-| `App.jsx` | Корень: роутинг, ленивая загрузка страниц, тема, прокидывает `userData`/`executeTrade`/`trackEvent`/`onOpenChat`. Здесь же `ErrorBoundary` вокруг страниц и чата. |
+| `App.jsx` | Корень: роутинг, ленивая загрузка страниц, тема, `ErrorBoundary`. Здесь же `TradePage`/`TradeLoading` (маршруты `/buy/:ticker`, `/sell/:ticker`), применение снимка `/api/me` (`applyServerState`), авто-синк `PUT /api/state` и идемпотентные сделки (`clientOrderId`). |
 | `index.css` | Tailwind + премиум-утилиты: `.story-stage`, `.story-panel`, `.skeleton`, **`.page-container`** (+ модификаторы `--narrow/--default/--wide`). |
 
 ### pages/ — экраны (тонкий рендер)
@@ -74,12 +88,15 @@
 |------|------------|
 | `Dashboard.jsx` | Главная: баланс, стоимость портфеля, цель, мини-список бумаг, кнопка «Пополнить» (`DepositModal`), вход в чат и историю. |
 | `Market.jsx` | Каталог акций: поиск, фильтры, ленивая подгрузка. Логика — в `hooks/useMarket.js`. Риск — `components/ui/RiskPill`. |
+| `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Разблокировка — `examPassed \|\| chaptersDone.includes(n)`. |
+| `Portfolio.jsx` | Портфель: агрегированные позиции (`aggregateHoldings`), живые цены (`useQuotes`), стоимость и изменение. |
 | `Story.jsx` | «Хроники»: главы, квизы, озвучка и авточтение. Озвучка — `hooks/useSpeech.js`. Защита от петли автоплеера через `spokenStepRef`. |
 | `Profile.jsx` | Профиль: аватар/маскот, достижения, переход в гардероб. |
-| `SettingsPage.jsx` | Настройки: реальный счёт (форма карты — `components/CardForm`), песочница, аналитика, поддержка, сброс/выход. |
+| `SettingsPage.jsx` | Настройки: реальный счёт (форма карты — `components/CardForm`), песочница (`AccountModeModal`), аналитика, поддержка, сброс/выход. |
 | `Tournament.jsx` | «Дружеский вызов»: лидерборд по реальным котировкам, инвайт-код (хеш имени + случайность). |
 | `Wardrobe.jsx` | Гардероб нарядов маскота: превью, разблокировка, надевание. |
 | `Onboarding.jsx` | Первый запуск: имя + цель. |
+| `Auth.jsx` | Вход/регистрация (httpOnly-cookie). После успеха вызывает `onAuthed` → `App` заново тянет `/api/me`, чтобы прогресс пришёл из БД. |
 
 ### hooks/ — бизнес-логика (вынесена из компонентов)
 | Файл | Что делает |
@@ -95,7 +112,11 @@
 | `Layout.jsx` | Каркас: сайдбар (ПК) + нижняя навигация (моб., `z-50`). Контент в `.page-container` не перекрывается панелью. |
 | `ChatModal.jsx` | Модалка чата — **только рендер** (логика в `useChat`). Пузыри, Markdown, карточки бумаг, заявки `OrderCard`. |
 | `Markdown.jsx` | Безопасный мини-Markdown (**жирный**, *курсив*, `код`, списки). Без `dangerouslySetInnerHTML`. |
-| `DepositModal.jsx` | Пополнение песочницы: табы «за задание»/«своя сумма», дневной лимит (проверка на бэке). Защита от повторного запроса лимита (`loadedKeyRef`). |
+| `DepositModal.jsx` | Пополнение песочницы: табы «за задание»/«своя сумма», дневной лимит и статус награды — с сервера (`GET /api/deposit/limit`). Одноразовый квест: кнопка блокируется после получения, повторный запрос защищён `actionRef`. |
+| `BuyModal.jsx` | Экран сделки (ПК/мобайл): выбор количества, цена из кэша/котировки, кнопка «Купить/Продать», текст ошибок сервера. |
+| `StockExam.jsx` | Мини-экзамен по акции (3 вопроса, `data/exam.js`): сдача без ошибок → `unlockExam` (все блоки и кнопки открыты). Закрытие сбрасывает попытку. |
+| `GoalModal.jsx`, `AccountModeModal.jsx` | Модалка цели накопления (Dashboard) и переключение режима REAL/песочница (Settings). |
+| `chat/MessageBubble.jsx`, `chat/ThinkingBubble.jsx`, `chat/StockCard.jsx`, `chat/OrderCard.jsx` | Элементы чата: сообщения, «печатает…», карточка бумаги, карточка заявки. |
 | `CardForm.jsx` | Форма банковской карты (номер/срок/CVV/имя) + валидация (Луна). `onSubmit(mask, raw)`. |
 | `ErrorBoundary.jsx` | Ловит ошибки рендера. Кнопки «Обновить» и «Вернуться на главную». |
 | `Mascot.jsx` | Только картинка маскота по наряду (`outfitId, size`). Бейдж рисуется отдельно, где нужен (см. `Wardrobe`). |
@@ -109,10 +130,13 @@
 | `data/story.json` | Текст глав/вопросов истории. |
 | `data/chatCards.js` | `SUGGEST_TICKERS`, `CHOICE_PHRASES`, `toStockCard()` — маппинг котировки в карточку чата. |
 | `data/outfits.js` | Наряды маскота и правила разблокировки (`resolveOutfit`, `computeUnlocked`, `unlockLabel`). |
-| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, котировки-кэш. Действия: `applyEconomy` (зеркалит экономику из ответа сервера), `executeTrade` (локальный фолбэк, когда аккаунты/БД выключены), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
+| `data/exam.js` | `STOCK_EXAM` (3 вопроса) и `EXAM_PASS_SCORE` для экзамена в карточке бумаги. |
+| `data/marketFilters.js` | Пресеты фильтров рынка (цены/изменение) — используются `useMarket`. |
+| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
-| `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares`, `deposit`, `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'` (сессия в httpOnly-cookie). |
-| `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте), `fetchQuotes`, `fetchShares`, `fetchDepositLimit`, `requestDeposit`. |
+| `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
+| `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval }`) и бренда бумаги. Кэш котировок живёт в сторе, а не в модуле. |
+| `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте), `fetchQuotes` (`/api/quotes`), `fetchShares`, `fetchDepositLimit`, `requestDeposit`. |
 | `utils/portfolio.js` | Единственное место, где считается «сколько у меня бумаг»: `holdingQty`, `aggregateHoldings` (сливает дубли, средняя цена), `portfolioInvested`. Старые строки без `qty` = 1 шт. |
 | `utils/format.js` | Форматтеры: `fmtPrice`, `fmtChange(1)`, `formatCardNumber`, `formatExpiry`, `luhnValid`. |
 | `utils/readiness.js` | `computeReadiness` — готовность к реальному профилю (по достижениям/главам). |
@@ -139,7 +163,7 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 
 ## Тесты
 ```bash
-npm test        # node --test: экономика (state/trade/portfolio), БД и сеть не нужны
+npm test        # node --test: 34 теста экономики без БД и сети (+1 интеграционный, по умолчанию skip)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
@@ -155,7 +179,8 @@ RUN_DB_TESTS=1 npm test                     # bash
 $env:RUN_DB_TESTS='1'; npm test             # PowerShell
 ```
 
-Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения).
+Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1` —
+**35/35 зелёные** (проверено 29.11.2026).
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, продажа больше остатка, лимит строк портфеля,
