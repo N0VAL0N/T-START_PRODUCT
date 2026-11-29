@@ -1,5 +1,5 @@
 // ===== useMarket: загрузка рынка + фильтры + ленивая подгрузка =====
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchQuotes, fetchShares } from '../services/invest';
 import { useUserStore } from '../store/userStore';
 import { FIRST_TIME, BLUECHIP, DIVIDEND, RU_TICKERS, sectorById } from '../data/marketFilters';
@@ -32,9 +32,13 @@ export function useMarket({ userData } = {}) {
   const observerTarget = useRef(null);
   const isLoadingRef = useRef(false);
   const noPriceRef = useRef(new Set());
+  // pricesMap в ref: loadPrices должен быть стабильным (useCallback), чтобы эффекты
+  // не пересоздавались на каждую пачку цен.
+  const pricesRef = useRef(pricesMap);
+  useEffect(() => { pricesRef.current = pricesMap; }, [pricesMap]);
 
-  const loadPrices = async (tickersToLoad) => {
-    const toLoad = tickersToLoad.filter((t) => !noPriceRef.current.has(t) && !pricesMap[t]);
+  const loadPrices = useCallback(async (tickersToLoad) => {
+    const toLoad = tickersToLoad.filter((t) => !noPriceRef.current.has(t) && !pricesRef.current[t]);
     if (isLoadingRef.current || !toLoad.length) return;
     isLoadingRef.current = true;
     setRefreshing(true);
@@ -62,7 +66,7 @@ export function useMarket({ userData } = {}) {
       setRefreshing(false);
       setPricesSettled(true);
     }
-  };
+  }, [setStoreQuotes]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -82,8 +86,7 @@ export function useMarket({ userData } = {}) {
     };
     loadShares();
     return () => { isCancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadPrices]);
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -103,7 +106,7 @@ export function useMarket({ userData } = {}) {
     const target = observerTarget.current;
     if (target) observer.observe(target);
     return () => { if (target) observer.unobserve(target); };
-  }, [visibleCount, allTickers, pricesMap]);
+  }, [visibleCount, allTickers, pricesMap, loadPrices]);
 
   const displayStocks = useMemo(() => {
     let list = allTickers.map((t) => {
