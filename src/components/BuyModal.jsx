@@ -1,5 +1,4 @@
 import { useState } from 'react';
-
 import { ChevronLeft, Plus, Minus, ArrowUpRight } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from './Mascot';
