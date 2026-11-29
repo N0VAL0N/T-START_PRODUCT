@@ -185,7 +185,7 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
     const currentNode = chapter.nodes.find(n => n.id === currentNodeId);
 
     return (
-      <div className="story-stage fixed inset-0 flex flex-col justify-end p-4 md:p-8 z-50 overflow-hidden">
+      <div className="story-stage fixed inset-0 flex flex-col justify-end p-4 md:p-8 z-[100] overflow-hidden">
         <div className="absolute inset-0 opacity-[0.03] bg-[url('https://www.transparenttextures.com/patterns/p6.png')] pointer-events-none mix-blend-screen"></div>
         
         <div className="absolute top-6 left-6 right-6 flex justify-between items-center z-20">
