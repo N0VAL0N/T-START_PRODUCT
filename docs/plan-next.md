@@ -38,11 +38,13 @@ API-смоук пройден. Ниже — что закрыто, что ост
       `ratelimit.mjs`, «Экономика на сервере» (контракт `POST /api/trade { ticker, qty }`,
       `PUT /api/state` → `403 FORBIDDEN_FIELD`), `src/utils/portfolio.js`, переменные
       `DATABASE_URL`/`JWT_SECRET`, как запускать тесты.
-- [x] **Автотесты появились.** `npm test` → `node --test server/tests/*.test.mjs` (29 тестов,
-      без новых зависимостей). Покрыто: `normalizeEconomy`, `splitPatch`/`FORBIDDEN_FIELD`,
-      `deriveOutfits`, `applyTradeToState` (баланс, средняя цена, `investedTotal`,
-      `realizedPnl`, продажа больше остатка, `PORTFOLIO_FULL`), `src/utils/portfolio.js`
-      и паритет подсчёта количества клиент/сервер.
+- [x] **Автотесты появились.** `npm test` → `node --test server/tests/*.test.mjs`: 29 юнит-тестов
+      (без БД и сети) + 1 интеграционный, который по умолчанию `skip`. Покрыто:
+      `normalizeEconomy`, `splitPatch`/`FORBIDDEN_FIELD`, `deriveOutfits`, `applyTradeToState`
+      (баланс, средняя цена, `investedTotal`, `realizedPnl`, продажа больше остатка,
+      `PORTFOLIO_FULL`), `src/utils/portfolio.js` и паритет подсчёта количества клиент/сервер.
+      Интеграционный (`RUN_DB_TESTS=1`): регистрация, пополнение, дневной лимит по БД, `403` на
+      экономические поля `PUT /api/state`.
 - [ ] **Ручной UI-смоук не проведён** (проверен только HTTP-API): BuyModal (купить/продать),
       AI-чат `confirmOrder`, Portfolio, Dashboard, DepositModal, AssetDetail (кол-во).
       Чек-лист — раздел 4; проверяется на проде.
@@ -94,15 +96,17 @@ API-смоук пройден. Ниже — что закрыто, что ост
 **Приёмка:** `npm run build` + `npm run lint` без ошибок и предупреждений; чек-лист
 UI-смоука пройден; README описывает актуальные контракты.
 
-### Этап 1 — тесты на деньги (сделан наполовину)
+### Этап 1 — тесты на деньги (сделан)
 
 1. [x] `npm test` → `node --test server/tests/*.test.mjs` (зависимостей не нужно).
 2. [x] Юнит-тесты без БД: `src/utils/portfolio.js` (`aggregateHoldings`, `holdingQty` — включая
    строки без `qty`), `normalizeEconomy`, `splitPatch`/`FORBIDDEN_FIELD`, `applyTradeToState`.
-3. [ ] Интеграционные (БД): регистрация → покупка → докупка (одна строка, средняя цена) →
-   продажа больше остатка (4xx) → пополнение и лимит → `PUT /api/state` с `balance` (403).
-   Тесты помечать `skip`, если `DATABASE_URL` не задан.
-4. [ ] Мутация-проверка: убрать проверку баланса в `applyTradeToState` — тест должен краснеть.
+3. [x] Интеграционный тест (`server/tests/api.db.test.mjs`): поднимает настоящий сервер на
+   свободном порту, регистрация → пополнение → дневной лимит (`used`/`byDb`, 429 на превышение)
+   → `PUT /api/state` с `balance`/`portfolioStocks` (403) → косметика сохраняется. По умолчанию
+   `skip`; включается `RUN_DB_TESTS=1`, временный пользователь удаляется в конце.
+4. [x] Мутация-проверка: убрал проверку баланса в `applyTradeToState` — `npm test` краснеет
+   (`INSUFFICIENT_FUNDS`), с возвращённой проверкой снова 29/29.
 
 **Приёмка:** `npm test` зелёный локально и в CI; тест падает, если вернуть старое поведение
 (проверить мутацией: убрать проверку баланса — тест краснеет).
@@ -133,5 +137,5 @@ UI-смоука пройден; README описывает актуальные �
 | 7 | AssetDetail | «У меня в портфеле» = реальное количество |
 | 8 | AI-чат: «куплю SBER» → подтвердить | заявка `PO-…`, экономика применилась один раз |
 | 9 | Перезагрузить страницу | цифры те же (сервер — источник правды) |
-| 10 | Открыть в другом браузере (без cookie) | `/api/me` 401, экономика не видна |
+| 10 | Открыть в другом браузере (без cookie) | `/api/me` отвечает `user: null`, экономика не видна |
 

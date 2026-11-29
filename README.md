@@ -37,7 +37,7 @@
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты экономики (`npm test`): `state`, `trade`, `portfolio`. БД и сеть не нужны. |
+| `tests/` | `node --test` тесты экономики (`npm test`): `state`, `trade`, `portfolio` — без БД и сети; `api.db` — интеграционный (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -143,6 +143,18 @@ npm test        # node --test: экономика (state/trade/portfolio), БД 
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
+
+Интеграционный тест (`server/tests/api.db.test.mjs`) поднимает настоящий `server/index.mjs`
+на свободном порту, создаёт временного пользователя и проверяет пополнение → дневной лимит →
+`PUT /api/state` с `balance` (403) → сохранение косметики, а в конце удаляет пользователя.
+По умолчанию он **пропускается**; чтобы включить:
+
+```bash
+RUN_DB_TESTS=1 npm test                     # bash
+$env:RUN_DB_TESTS='1'; npm test             # PowerShell
+```
+
+Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения).
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, продажа больше остатка, лимит строк портфеля,

@@ -1,0 +1,137 @@
+// ===== Интеграционный тест: HTTP + настоящая БД =====
+// По умолчанию ПРОПУСКАЕТСЯ (чтобы `npm test` был быстрым и без сети/БД).
+// Запуск: PowerShell `$env:RUN_DB_TESTS='1'; npm test`
+//         bash      `RUN_DB_TESTS=1 npm test`
+// Нужны DATABASE_URL и JWT_SECRET (из .env или окружения): поднимается настоящий
+// server/index.mjs на свободном порту, создаётся временный пользователь и удаляется в конце.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { Client } from 'pg';
+import { createConfig } from '../config.mjs';
+
+const SERVER_DIR = fileURLToPath(new URL('..', import.meta.url));
+const cfg = createConfig(fileURLToPath(new URL('../..', import.meta.url)));
+const enabled = process.env.RUN_DB_TESTS === '1' && !!cfg.DATABASE_URL && !!cfg.JWT_SECRET;
+const username = `t${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`; // ≤ 24 символов (лимит логина)
+const password = 'Smoke12345';
+
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = createServer();
+  srv.once('error', reject);
+  srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address();
+    srv.close(() => resolve(port));
+  });
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('HTTP + БД: деньги, лимиты и запрет экономических полей', { skip: !enabled }, async () => {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [join(SERVER_DIR, 'index.mjs')], {
+    cwd: SERVER_DIR,
+    env: { ...process.env, PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  child.stdout.on('data', (d) => { logs += d; });
+  child.stderr.on('data', (d) => { logs += d; });
+
+  let cookie = '';
+  const call = async (path, opts = {}) => {
+    const res = await fetch(base + path, {
+      method: opts.method || 'GET',
+      headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const set = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    if (set.length) cookie = set.map((c) => c.split(';')[0]).join('; ');
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json };
+  };
+  const stateOf = (r) => r.json?.economy || r.json?.state || {};
+  let registered = false;
+
+  try {
+    // Сервер стартует лениво: ждём /api/health до 20 секунд.
+    const deadline = Date.now() + 20000;
+    let up = false;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        if (r.ok) { up = true; break; }
+      } catch { /* ещё не слушает */ }
+      await sleep(250);
+    }
+    assert.ok(up, `server/index.mjs не поднялся на ${port}: ${logs.slice(-600)}`);
+    assert.equal(child.exitCode, null, 'сервер упал при старте');
+
+    // Без cookie сервер не отдаёт чужую экономику: user: null (клиент уходит в гостевой режим).
+    let r = await call('/api/me');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.user, null, 'без cookie нет пользователя и нет экономики');
+
+    r = await call('/api/auth/register', { method: 'POST', body: { username, password } });
+    assert.equal(r.status, 200, `register: ${r.status} ${JSON.stringify(r.json)}`);
+    registered = true;
+
+    r = await call('/api/me');
+    assert.equal(r.status, 200);
+    assert.equal(stateOf(r).balance, 1000, 'новый профиль получает 1000 ₽ и не может их «нарисовать»');
+    assert.deepEqual(stateOf(r).portfolioStocks, []);
+
+    r = await call('/api/deposit', { method: 'POST', body: { amount: 500 } });
+    assert.equal(r.status, 200);
+    assert.equal(stateOf(r).balance, 1500);
+
+    r = await call('/api/deposit/limit');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.used, 500);
+    assert.equal(r.json.byDb, true, 'дневной лимит считается по таблице deposits');
+
+    const left = r.json.limit - r.json.used;
+    r = await call('/api/deposit', { method: 'POST', body: { amount: left } });
+    assert.equal(r.status, 200, 'остаток лимита можно выбрать');
+    r = await call('/api/deposit', { method: 'POST', body: { amount: 1 } });
+    assert.equal(r.status, 429);
+    assert.equal(r.json.error, 'DEPOSIT_LIMIT_EXCEEDED');
+    assert.equal(r.json.remaining, 0);
+
+    r = await call('/api/state', { method: 'PUT', body: { balance: 999999 } });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error, 'FORBIDDEN_FIELD');
+
+    r = await call('/api/state', { method: 'PUT', body: { portfolioStocks: [] } });
+    assert.equal(r.status, 403, 'портфель тоже серверный');
+
+    r = await call('/api/state', { method: 'PUT', body: { goal: 'Интеграционный тест' } });
+    assert.equal(r.status, 200);
+    r = await call('/api/me');
+    assert.equal(r.json?.state?.goal ?? r.json?.goal, 'Интеграционный тест', 'косметика сохраняется');
+  } finally {
+    child.kill();
+    await new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', resolve);
+      setTimeout(resolve, 5000);
+    });
+
+    const client = new Client({ connectionString: cfg.DATABASE_URL });
+    await client.connect();
+    try {
+      const { rowCount } = await client.query('DELETE FROM users WHERE username = $1', [username]);
+      if (registered) {
+        assert.equal(rowCount, 1, 'временный пользователь удалён (user_state/deposits — каскадом)');
+      }
+    } finally {
+      await client.end();
+    }
+  }
+});
