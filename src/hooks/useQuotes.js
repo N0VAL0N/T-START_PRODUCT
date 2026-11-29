@@ -11,6 +11,7 @@ import { useUserStore } from '../store/userStore';
 import { fetchQuotes } from '../services/invest';
 
 const DEFAULT_REFRESH_MS = 60_000; // рынок не дёргаем чаще раза в минуту
+const CACHE_TTL_MS = 5 * 60_000;   // кэш между сессиями считаем свежим 5 минут
 
 export function useQuotes(tickers, { refreshMs = DEFAULT_REFRESH_MS } = {}) {
   const quotesMap = useUserStore((s) => s.quotes);
@@ -27,6 +28,15 @@ export function useQuotes(tickers, { refreshMs = DEFAULT_REFRESH_MS } = {}) {
   const load = useCallback(async () => {
 
     const list = key ? key.split(',') : [];
+    // Если по всем нужным тикерам есть свежий кэш — не дёргаем API.
+    const state = useUserStore.getState();
+    const fresh = Date.now() - (state.quotesAt || 0) < CACHE_TTL_MS;
+    const allCached = list.length > 0 && list.every((t) => state.quotes?.[t] && state.quotes[t].price != null);
+    if (fresh && allCached) {
+      setQuotesStatus(false, null);
+      return;
+    }
+
     setQuotesStatus(true, null);
     try {
       const arr = await fetchQuotes(list);

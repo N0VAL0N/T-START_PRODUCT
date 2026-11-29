@@ -4,6 +4,7 @@ import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown } from 'lucide-rea
 import { createChart } from 'lightweight-charts';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
+import RiskPill from '../components/ui/RiskPill';
 import { fetchQuotes } from '../api/invest/quotes';
 import { fetchCandles } from '../api/invest/candles';
 import { fetchBrand } from '../api/invest/brand';
@@ -73,14 +74,16 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const [loading, setLoading] = useState(true);
   const [timeframe, setTimeframe] = useState('month');
 
-  const chaptersDone = userData?.chaptersDone || [];
-  // Разблокировки
-  const riskUnlocked = chaptersDone.includes('safe_harbor');
-  const chartUnlocked = chaptersDone.includes('price_changes');
-  const portfolioUnlocked = chaptersDone.includes('first_account');
-  const companyUnlocked = chaptersDone.includes('money_flows');
-  const buyUnlocked = chaptersDone.includes('first_account');
-  const sellUnlocked = chaptersDone.includes('when_to_sell');
+    const chaptersDone = (userData?.chaptersDone || []).map(Number);
+  // Разблокировки по номерам глав (chaptersDone хранит числовые id):
+  // 1 — Тайна первого счёта, 2 — Куда текут реки денег, 3 — Безопасная гавань,
+  // 4 — Почему меняется цена?, 5 — Как и когда продавать?
+  const riskUnlocked = chaptersDone.includes(3);
+  const chartUnlocked = chaptersDone.includes(4);
+  const portfolioUnlocked = chaptersDone.includes(1);
+  const companyUnlocked = chaptersDone.includes(2);
+  const buyUnlocked = chaptersDone.includes(1);
+  const sellUnlocked = chaptersDone.includes(5);
 
   useEffect(() => {
     async function load() {
@@ -139,10 +142,13 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         </div>
 
         {/* Блок 2: Риск (заглушка) */}
-        {riskUnlocked ? (
-          <div className="mb-6">
-            {/* TODO: Использовать реальное значение риска (riskLevel) */}
-            <p className="text-sm text-gray-500">Риск: [TODO: Использовать реальное значение риска]</p>
+                {riskUnlocked ? (
+          <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-gray-500">Оценка риска</span>
+              <RiskPill level={stock.riskLevel || 'Умеренный'} />
+            </div>
+            {stock.riskNote && <p className="text-xs text-gray-500 mt-2">{stock.riskNote}</p>}
           </div>
         ) : (
           <div className="mb-6 p-4 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">

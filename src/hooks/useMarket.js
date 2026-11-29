@@ -1,6 +1,7 @@
 // ===== useMarket: загрузка рынка + фильтры + ленивая подгрузка =====
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchQuotes, fetchShares } from '../services/invest';
+import { useUserStore } from '../store/userStore';
 import { FIRST_TIME, BLUECHIP, DIVIDEND, RU_TICKERS, sectorById } from '../data/marketFilters';
 
 const CHUNK = 6;
@@ -18,7 +19,9 @@ export function useMarket({ userData } = {}) {
   const [sector, setSector] = useState(null);
 
   const [allTickers, setAllTickers] = useState([]);
-  const [pricesMap, setPricesMap] = useState({});
+  const cachedQuotes = useUserStore((s) => s.quotes);
+  const setStoreQuotes = useUserStore((s) => s.setQuotes);
+  const [pricesMap, setPricesMap] = useState(() => (cachedQuotes && typeof cachedQuotes === 'object' ? cachedQuotes : {}));
   const [visibleCount, setVisibleCount] = useState(INITIAL_LIMIT);
 
   const [loading, setLoading] = useState(true);
@@ -47,6 +50,8 @@ export function useMarket({ userData } = {}) {
             next[q.ticker] = q;
             if (q.price == null) noPriceRef.current.add(q.ticker);
           });
+          // Сохраняем в общий кэш (persist между сессиями).
+          setStoreQuotes({ ...useUserStore.getState().quotes, ...next });
           return next;
         });
       }

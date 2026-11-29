@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Lock, Newspaper, Trophy, LogOut, FlaskConical, Headphones, Activity, Coins, CreditCard, ShieldCheck } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LogOut, FlaskConical, Activity, Coins, CreditCard, ShieldCheck } from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
-import Toggle from '../components/Toggle';
 import CardForm from '../components/CardForm';
 import { useUserStore } from '../store/userStore';
 import { logout as apiLogout } from '../api/auth';
@@ -69,40 +68,6 @@ export default function SettingsPage({ userData }) {
         </div>
 
         <div>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-2">БЕЗОПАСНОСТЬ</p>
-          <div className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
-            <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-              <Lock size={20} />
-              <div>
-                <p className="font-medium text-sm">Face ID / Touch ID</p>
-                <p className="text-xs text-gray-500">Вход по биометрии</p>
-              </div>
-            </div>
-            <Toggle defaultChecked={true} />
-          </div>
-        </div>
-
-        <div>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-2">УВЕДОМЛЕНИЯ</p>
-          <div className="rounded-2xl overflow-hidden bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
-            <div className="p-4 flex justify-between items-center border-b border-gray-100 dark:border-gray-800">
-              <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-                <Newspaper size={20} />
-                <p className="font-medium text-sm">Новости рынка</p>
-              </div>
-              <Toggle defaultChecked={true} />
-            </div>
-            <div className="p-4 flex justify-between items-center">
-              <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-                <Trophy size={20} />
-                <p className="font-medium text-sm">Достижения</p>
-              </div>
-              <Toggle defaultChecked={true} />
-            </div>
-          </div>
-        </div>
-
-        <div>
           <p className="text-xs font-bold text-gray-500 mb-2 px-2">ПЕСОЧНИЦА (SANDBOX)</p>
           <div onClick={() => setModalType('sandbox')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
             <div className="flex items-center gap-3 text-gray-900 dark:text-white">
@@ -124,19 +89,6 @@ export default function SettingsPage({ userData }) {
               <div>
                 <p className="font-medium text-sm">Лог действий</p>
                 <p className="text-xs text-gray-500">Проверить, куда кликают пользователи</p>
-              </div>
-            </div>
-            <ChevronRight size={20} className="text-gray-400" />
-          </div>
-        </div>
-
-        <div>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-2">ПОМОЩЬ</p>
-          <div onClick={() => setModalType('support')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
-            <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-              <Headphones size={20} />
-              <div>
-                <p className="font-medium text-sm">Написать в поддержку</p>
               </div>
             </div>
             <ChevronRight size={20} className="text-gray-400" />
@@ -200,12 +152,6 @@ export default function SettingsPage({ userData }) {
         </SettingsModal>
       )}
 
-      {modalType === 'support' && (
-        <SettingsModal title="Поддержка" onClose={() => setModalType(null)}>
-          <textarea placeholder="Ваше сообщение..." className="w-full h-32 p-3 rounded-xl bg-gray-100 dark:bg-gray-800 border-none outline-none resize-none mb-4 text-gray-900 dark:text-white"></textarea>
-          <button className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors" onClick={() => setModalType(null)}>Отправить</button>
-        </SettingsModal>
-      )}
     </div>
   );
 }

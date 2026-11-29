@@ -133,9 +133,10 @@ export const useUserStore = create(
       // Кэш живых котировок (НЕ персистится — только текущая сессия).
       // Структура: { [ticker]: quote }. Источник — /api/quotes (реальный API).
       quotes: {},
+      quotesAt: 0, // timestamp последней записи кэша котировок (для TTL)
       quotesLoading: false,
       quotesError: null,
-      setQuotes: (quotes) => set({ quotes }),
+      setQuotes: (quotes) => set({ quotes, quotesAt: Date.now() }),
       setQuotesStatus: (quotesLoading, quotesError = null) => set({ quotesLoading, quotesError }),
 
       // ---------- тема ----------
@@ -310,12 +311,15 @@ export const useUserStore = create(
     {
       name: STORAGE_KEY,
       storage: createJSONStorage(() => idbStorage),
-      // Восстанавливаем только нужное; котировки не персистим.
+
+      // Восстанавливаем нужное; котировки кэшируем между сессиями (с TTL).
       partialize: (state) => ({
         userData: state.userData,
         isDark: state.isDark,
         onboardingDone: state.onboardingDone,
         serverUser: state.serverUser,
+        quotes: state.quotes,
+        quotesAt: state.quotesAt,
       }),
       // Миграция/нормализация при загрузке + защита от битого стора.
       merge: (persisted, current) => {
