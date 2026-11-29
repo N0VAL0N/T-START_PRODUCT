@@ -15,7 +15,7 @@ import { apiError, toHttpError } from './errors.mjs';
 import { sanitizeTicker } from './validators.mjs';
 import {
   START_BALANCE, MAX_SHARES_PER_TRADE, capAnalytics,
-  normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch,
+  normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch, applyTradeToState,
 } from './state.mjs';
 
 // В dev отдаём клиенту текст ошибки, в проде — только машинный код (без утечек).
@@ -269,41 +269,11 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     try {
       const state = await withTransaction(async (client) => {
         const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
-        const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
-        const stocks = [...data.portfolioStocks];
-        const idx = stocks.findIndex((x) => x.ticker === t);
-        const cost = price * q;
-
-        if (s === 'buy') {
-          if (data.balance < cost) {
-            throw apiError('INSUFFICIENT_FUNDS', `Не хватает ${cost - data.balance} ₽.`, 400, {
-              body: { cost, balance: data.balance, needed: cost - data.balance },
-            });
-          }
-          if (idx >= 0) {
-            const row = stocks[idx];
-            const total = row.qty + q;
-            // price в строке — средняя цена покупки (себестоимость), не текущая котировка
-            row.price = Math.round((row.price * row.qty + cost) / total);
-            row.qty = total;
-          } else {
-            stocks.push({ ticker: t, name: stockName, price, qty: q });
-          }
-          data.balance -= cost;
-          data.investedTotal += cost;
-        } else {
-          if (idx < 0 || stocks[idx].qty < q) throw apiError('NOT_ENOUGH_SHARES', 'Не хватает бумаг на счёте.');
-          const row = stocks[idx];
-          data.balance += cost;
-          data.realizedPnl += cost - row.price * q;
-          data.investedTotal = Math.max(0, data.investedTotal - row.price * q);
-          row.qty -= q;
-          if (row.qty <= 0) stocks.splice(idx, 1);
-        }
-
-        data.portfolioStocks = stocks;
-        data.deals += 1;
-        const next = normalizeEconomy(data);
+        // Вся математика сделки — в чистой applyTradeToState (её покрывают тесты);
+        // здесь только блокировка строки и запись результата.
+        const next = applyTradeToState(cur.rows[0]?.data || { balance: START_BALANCE }, {
+          ticker: t, side: s, qty: q, price, name: stockName,
+        });
         await writeState(client, user.id, next);
         return next;
       });

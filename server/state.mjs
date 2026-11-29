@@ -5,6 +5,8 @@
 //
 // Здесь чистые функции без БД: их удобно переиспользовать и проверять отдельно.
 
+import { apiError } from './errors.mjs';
+
 export const START_BALANCE = 1000;      // стартовый капитал нового профиля
 export const MAX_ANALYTICS = 50;        // столько последних событий храним
 export const MAX_HOLDING_ROWS = 500;    // предохранитель по числу строк портфеля
@@ -214,4 +216,67 @@ export function pickEconomy(data) {
     investedTotal: Math.round(num(d.investedTotal)),
     unlockedOutfits: deriveOutfits(d),
   };
+}
+
+/**
+ * Применяет сделку к экономической части состояния.
+ * Чистая функция (ни БД, ни сети) — поэтому её удобно проверять юнит-тестами,
+ * а вызывающий код держит только транзакцию.
+ * @param {object} data состояние из user_state (может быть старым/неполным)
+ * @param {{ticker: string, side: 'buy'|'sell', qty: number, price: number, name?: string}} trade
+ * @returns {object} новое нормализованное состояние
+ */
+export function applyTradeToState(data, { ticker, side, qty, price, name = '' } = {}) {
+  const t = String(ticker || '').trim().toUpperCase();
+  if (!/^[A-Z]{1,10}$/.test(t)) throw apiError('BAD_TICKER', 'Неизвестный тикер.');
+  const q = Math.floor(Number(qty));
+  if (!Number.isFinite(q) || q < 1 || q > MAX_SHARES_PER_TRADE) {
+    throw apiError('BAD_QTY', `Количество — целое от 1 до ${MAX_SHARES_PER_TRADE} шт.`);
+  }
+  const p = Math.round(Number(price));
+  if (!Number.isFinite(p) || p <= 0) {
+    throw apiError('NO_PRICE', `Нет актуальной цены по ${t}. Попробуй позже.`);
+  }
+  if (side !== 'buy' && side !== 'sell') throw apiError('BAD_SIDE', 'side: buy или sell.');
+
+  const state = normalizeEconomy(data);
+  const stocks = [...state.portfolioStocks];
+  const idx = stocks.findIndex((x) => x.ticker === t);
+  const cost = p * q;
+
+  if (side === 'buy') {
+    if (state.balance < cost) {
+      throw apiError('INSUFFICIENT_FUNDS', `Не хватает ${cost - state.balance} ₽.`, 400, {
+        body: { cost, balance: state.balance, needed: cost - state.balance },
+      });
+    }
+    if (idx >= 0) {
+      const row = stocks[idx];
+      const total = row.qty + q;
+      // price в строке — средняя цена покупки (себестоимость), не текущая котировка
+      row.price = Math.round((row.price * row.qty + cost) / total);
+      row.qty = total;
+    } else {
+      // Без этой проверки normalizeEconomy молча срезал бы лишние строки:
+      // деньги списаны, а бумаги в ответе уже нет.
+      if (stocks.length >= MAX_HOLDING_ROWS) {
+        throw apiError('PORTFOLIO_FULL', `В портфеле уже ${MAX_HOLDING_ROWS} бумаг — продай что-нибудь.`, 409);
+      }
+      stocks.push({ ticker: t, name: name || t, price: p, qty: q });
+    }
+    state.balance -= cost;
+    state.investedTotal += cost;
+  } else {
+    if (idx < 0 || stocks[idx].qty < q) throw apiError('NOT_ENOUGH_SHARES', 'Не хватает бумаг на счёте.');
+    const row = stocks[idx];
+    state.balance += cost;
+    state.realizedPnl += cost - row.price * q;
+    state.investedTotal = Math.max(0, state.investedTotal - row.price * q);
+    row.qty -= q;
+    if (row.qty <= 0) stocks.splice(idx, 1);
+  }
+
+  state.portfolioStocks = stocks;
+  state.deals += 1;
+  return normalizeEconomy(state);
 }
