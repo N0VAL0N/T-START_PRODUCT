@@ -182,6 +182,29 @@ test('retryQueued: новый инстанс исполняет QUEUED из об
   assert.equal((await second.orders.list('u:1')).queued.length, 0);
 });
 
+test('retryQueued: определённый 400 становится FAILED_TEMP и больше не подбирается', async () => {
+  const store = createMemoryOrderStore();
+  const orders = createOrders({
+    investCall: async () => { throw new Error('HTTP 400: instrument not available'); },
+    fromQ: () => 0,
+    getQuote: async () => ({ priceExact: 250.6 }),
+    resolveTradeableShare: async (ticker) => ({ ticker, lot: 10, uid: 'uid-test' }),
+    store,
+  });
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await orders.queueOrder(order, 'u:1');
+  await store.update(order.id, { accountId: 'acc-1' });
+
+  const first = await orders.retryQueued('u:1');
+  assert.equal(first[0].executed, false);
+  assert.equal(first[0].definite, true);
+  assert.equal((await store.get(order.id)).status, 'FAILED_TEMP');
+  assert.equal((await store.listRecoverable('u:1', 0)).length, 0, 'отказ не возвращается в очередь');
+
+  const second = await orders.retryQueued('u:1');
+  assert.deepEqual(second, [], 'повторный вызов не трогает терминальный отказ');
+});
+
 test('зависший EXECUTING подбирается и повторяет ТОТ ЖЕ orderId', async () => {
   const store = createMemoryOrderStore();
   const calls = [];

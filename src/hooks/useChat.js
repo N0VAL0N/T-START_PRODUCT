@@ -128,10 +128,14 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
 
   // --- Ручная покупка из карточки (confirm) ---
   // Количество приходит из карточки; баланс проверяет сервер, не клиент.
-  const confirmTrade = async (qty = 1) => {
+  const confirmTrade = async (qty = null) => {
     const stock = selectedStock;
     if (!stock) return;
-    const count = Math.max(1, Math.floor(Number(qty) || 1));
+    // Один лот — минимальная брокерская заявка. Некратное лоту количество
+    // сервер теперь тоже отклоняет, поэтому шаг всегда равен лоту.
+    const lot = Math.max(1, Math.floor(Number(stock.lot) || 1));
+    const requested = qty == null ? lot : Math.max(lot, Math.floor(Number(qty) || lot));
+    const count = Math.floor(requested / lot) * lot;
     setSelectedStock(null);
 
     // Если у пользователя есть брокерский счёт, сначала готовим заявку на бирже.

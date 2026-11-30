@@ -24,6 +24,15 @@ import { scoreExam, STOCK_EXAM } from './exam.mjs';
 // В dev отдаём клиенту текст ошибки, в проде — только машинный код (без утечек).
 const IS_DEV = process.env.NODE_ENV !== 'production';
 
+// 4xx от брокера (кроме таймаута/лимита) — определённый отказ. Сетевой сбой
+// или 5xx означает «исход неизвестен»: деньги могли зачислиться.
+function isDefiniteBrokerRejection(error) {
+  const m = /^HTTP\s+(\d{3})\b/.exec(String(error?.message || ''));
+  if (!m) return false;
+  const status = Number(m[1]);
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 export function createAccounts({ config, invest = null, resolvePrice: priceFn = null }) {
   const secret = config.JWT_SECRET;
   const enabled = isDbAvailable() && !!secret;
@@ -347,6 +356,27 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!s) return { status: 400, body: { error: 'BAD_SIDE', message: 'side: buy или sell.' } };
     const orderKey = sanitizeOrderId(clientOrderId);
 
+    // Игровая экономика считает штуки, но брокер принимает только кратные лоту
+    // количества. Иначе игра покупала 1 шт., а брокерская заявка молча
+    // превращалась в 10 шт. (или не создавалась вовсе).
+    let lot = 1;
+    if (invest) {
+      try {
+        const share = await invest.resolveTradeableShare(t);
+        lot = Math.max(1, Math.floor(Number(share?.lot) || 1));
+      } catch { /* если справочник недоступен, цену ниже всё равно проверим */ }
+    }
+    if (lot > 1 && q % lot !== 0) {
+      return {
+        status: 409,
+        body: {
+          error: 'LOT_NOT_MULTIPLE',
+          message: `По ${t} можно торговать кратно ${lot} шт.`,
+          lot, qty: q, nearestLots: Math.floor(q / lot),
+        },
+      };
+    }
+
     const marketPrice = roundMoney(Number(await resolvePrice(t)) || 0);
     if (marketPrice <= 0) {
       return { status: 409, body: { error: 'NO_PRICE', message: `Нет актуальной цены по ${t}. Попробуй позже.` } };
@@ -427,6 +457,18 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
           ]);
           const row = prev.rows[0];
           if (row) {
+            // Гонка не должна выдавать чужое тело сделки за успех: сверяем
+            // тикер, сторону и количество так же, как в спокойной ветке SELECT.
+            if (row.ticker !== t || row.side !== s || Number(row.qty) !== q) {
+              return {
+                status: 409,
+                body: {
+                  error: 'CLIENT_ORDER_CONFLICT',
+                  message: 'Этот clientOrderId уже использован для другой сделки.',
+                  economy: null,
+                },
+              };
+            }
             const state = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
             return {
               status: 200,
@@ -621,7 +663,11 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     }
     return {
       status: 200,
-      body: { ok: true, passed: result.passed, score: result.score, total: result.total, passScore: result.passScore },
+      body: {
+        ok: true, passed: result.passed, score: result.score,
+        total: result.total, passScore: result.passScore,
+        review: result.review,
+      },
     };
   }
 
@@ -679,33 +725,71 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
 
     if (!invest) return { status: 503, body: { ok: false, error: 'ACCOUNTS_DISABLED', message: 'Песочница недоступна.' } };
     await ensureSchema();
+
+    let reservation;
     try {
-      // Сначала резервируем сумму в журнале, затем дергаем брокера. При ошибке
-      // транзакция откатывается — лимит не «съедается» неудачным payin.
-      const out = await withTransaction(async (client) => {
+      // Внешний HTTP нельзя держать внутри транзакции: брокер мог зачислить
+      // деньги, а commit — откатиться. Поэтому сначала короткая транзакция
+      // фиксирует резерв (он сразу учитывается в лимите), затем вызываем брокера.
+      reservation = await withTransaction(async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`payin:${key}`]);
         const sum = await client.query(
-          'SELECT COALESCE(SUM(amount), 0)::int AS used FROM sandbox_payins WHERE user_key = $1 AND day = $2::date',
+          `SELECT COALESCE(SUM(amount), 0)::int AS used
+             FROM sandbox_payins
+            WHERE user_key = $1 AND day = $2::date AND status <> 'failed'`,
           [key, today],
         );
         const used = Number(sum.rows[0]?.used || 0);
         const denied = checkLimit(used);
         if (denied) throw apiError('DEPOSIT_LIMIT_EXCEEDED', denied.body.message, 429, { body: denied.body });
-        await client.query('INSERT INTO sandbox_payins (user_key, account_id, amount, day) VALUES ($1, $2, $3, $4::date)', [key, accountId, amount, today]);
-        await invest.sandboxPayIn(accountId, amount);
-        return { used: used + amount };
+        const ins = await client.query(
+          `INSERT INTO sandbox_payins (user_key, account_id, amount, day, status, request_id)
+           VALUES ($1, $2, $3, $4::date, 'reserved', $5)
+           RETURNING id`,
+          [key, accountId, amount, today, randomUUID()],
+        );
+        return { id: ins.rows[0].id, used: used + amount };
       });
-      return {
-        status: 200,
-        body: {
-          ok: true, amount, limit: depositLimit, used: out.used,
-          remaining: Math.max(0, depositLimit - out.used),
-        },
-      };
     } catch (e) {
       const { status, body } = toHttpError(e, { isDev: IS_DEV });
       return { status, body: { ok: false, ...body } };
     }
+
+    try {
+      await invest.sandboxPayIn(accountId, amount);
+    } catch (e) {
+      // Определённый отказ освобождает лимит. Неизвестный исход оставляем
+      // зарезервированным: повтор может задвоить зачисление.
+      const nextStatus = isDefiniteBrokerRejection(e) ? 'failed' : 'unknown';
+      try {
+        await query('UPDATE sandbox_payins SET status = $2 WHERE id = $1', [reservation.id, nextStatus]);
+      } catch { /* резерв всё равно учитывается в лимите */ }
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: 'UPSTREAM_ERROR',
+          message: isDefiniteBrokerRejection(e)
+            ? 'Брокер отклонил пополнение. Лимит не списан.'
+            : 'Исход пополнения неизвестен. Проверь баланс перед повтором.',
+          outcomeUnknown: nextStatus === 'unknown',
+        },
+      };
+    }
+
+    // Брокер подтвердил. Если отметить строку не удалось, резерв уже учтён в
+    // лимите, поэтому деньги не «потеряются» для защиты от повторов.
+    try {
+      await query("UPDATE sandbox_payins SET status = 'confirmed' WHERE id = $1", [reservation.id]);
+    } catch { /* статус останется reserved, но лимит уже занят */ }
+
+    return {
+      status: 200,
+      body: {
+        ok: true, amount, limit: depositLimit, used: reservation.used,
+        remaining: Math.max(0, depositLimit - reservation.used),
+      },
+    };
   }
 
   function issueToken(session) {

@@ -172,3 +172,12 @@ test('цена продажи клиента совпадает с сервер�
   }
   assert.equal(clientSellPrice(1), 1, 'цена не может стать нулевой');
 });
+
+test('пол цены продажи не создаёт деньги на бумагах дешевле рубля', () => {
+  // 0,50 ₽: продажа не может начислить 1 ₽ за штуку.
+  assert.ok(clientSellPrice(0.5) <= 0.5);
+  assert.equal(clientSellPrice(0.5), serverSellPrice(0.5));
+  // Меньше копейки после спреда — сделка невозможна, а не «1 ₽ из воздуха».
+  assert.equal(clientSellPrice(0.001), 0);
+  assert.equal(serverSellPrice(0.001), 0);
+});

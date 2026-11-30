@@ -242,12 +242,19 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
           status: 'EXECUTED', accountId: order.accountId, brokerOrderId: res.brokerOrderId,
         });
         results.push({ id: order.id, executed: true });
+      } else if (res.definite) {
+        // Брокер явно отказал (4xx): повторять бессмысленно, иначе очередь
+        // вечно крутит одну и ту же отклонённую заявку.
+        await store.update(order.id, {
+          status: 'FAILED_TEMP', accountId: order.accountId,
+        });
+        results.push({ id: order.id, executed: false, definite: true, reason: res.reason });
       } else {
-        // Оставляем в очереди: следующий retry отправит тот же orderId.
+        // Неизвестный исход (таймаут/сеть/5xx): следующий retry отправит тот же orderId.
         await store.update(order.id, {
           status: 'QUEUED', accountId: order.accountId, queuedAt: Date.now(),
         });
-        results.push({ id: order.id, executed: false, reason: res.reason });
+        results.push({ id: order.id, executed: false, definite: false, reason: res.reason });
       }
     }
     return results;

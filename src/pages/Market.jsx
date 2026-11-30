@@ -4,6 +4,7 @@ import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import { useMarket } from '../hooks/useMarket';
+import { useMarketStatus } from '../hooks/useMarketStatus';
 import AssetDetail from './AssetDetail';
 import { SECTORS, hintFor } from '../data/marketFilters';
 
@@ -27,6 +28,21 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
     displayStocks, loading, refreshing, busy, error, allTickers,
     observerTarget,
   } = useMarket({ userData });
+  const { status: marketStatus } = useMarketStatus();
+
+  const marketOpen = marketStatus?.open;
+  const marketText = busy
+    ? 'Обновление…'
+    : marketOpen === true
+      ? 'Биржа открыта'
+      : marketOpen === false
+        ? 'Биржа закрыта'
+        : 'Статус биржи…';
+  const marketDot = busy
+    ? 'bg-yellow-500 animate-pulse'
+    : marketOpen === false
+      ? 'bg-amber-500'
+      : 'bg-green-500';
 
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [detailTicker, setDetailTicker] = useState(null);
@@ -46,8 +62,8 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Реальные котировки и оценка риска.</p>
           </div>
           <div className="flex items-center gap-2 text-xs font-medium text-gray-500 dark:text-gray-400 bg-white/70 dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 px-3 py-1.5 rounded-full backdrop-blur">
-            <span className={`w-2 h-2 rounded-full ${busy ? 'bg-yellow-500 animate-pulse' : 'bg-green-500'}`} />
-            {busy ? 'Обновление…' : 'Онлайн'}
+            <span className={`w-2 h-2 rounded-full ${marketDot}`} />
+            {marketText}
           </div>
         </div>
       </header>

@@ -180,7 +180,7 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
       const res = await onOpenRealAccount?.();
       if (res?.ok) {
         setRegState('done');
-        setRegMessage(`Профиль создан! Демо-счёт ${res.accountId?.slice(0, 8)}… пополнен.`);
+        setRegMessage(`Тестовый счёт T-Invest открыт: ${res.accountId?.slice(0, 8)}… Это песочница, не реальный брокерский счёт.`);
       } else {
         setRegState('error');
         setRegMessage(res?.reason === 'not-configured' ? 'API Т-Инвест не настроен.' : `Ошибка: ${res?.reason}`);
@@ -424,7 +424,7 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
           <button disabled={!(allDone && readiness.ready) || regState === 'loading' || regState === 'done'} onClick={registerRealProfile} className="w-full max-w-sm bg-yellow-500 text-black font-bold py-4 rounded-2xl disabled:opacity-30 disabled:cursor-not-allowed hover:bg-yellow-400 transition-all shadow-[0_0_20px_rgba(250,204,21,0.2)] hover:shadow-[0_0_30px_rgba(250,204,21,0.4)] flex items-center justify-center gap-2">
             {regState === 'loading' && <><Loader2 size={20} className="animate-spin" /> Создаём профиль…</>}
             {regState === 'done' && <><CheckCircle2 size={20} /> Профиль создан</>}
-            {(regState === 'idle' || regState === 'error') && (allDone && readiness.ready ? 'Открыть реальный профиль' : 'Продолжай путешествие')}
+            {(regState === 'idle' || regState === 'error') && (allDone && readiness.ready ? 'Открыть тестовый счёт T-Invest' : 'Продолжай путешествие')}
           </button>
 
           {/* Статус регистрации: успех / ошибка */}

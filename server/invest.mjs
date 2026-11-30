@@ -1,4 +1,5 @@
 import { toQ, fromQ } from './utils.mjs';
+import { deriveScheduleStatus, fallbackMarketStatus } from './market.mjs';
 
 export function createInvest({ httpsJson, config }) {
   const INVEST_URL = config.INVEST_URL;
@@ -21,6 +22,10 @@ export function createInvest({ httpsJson, config }) {
   let allSharesCache = { at: 0, list: [] };
   const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
   const RISK_TTL_MS = 6 * 60 * 60 * 1000;
+  // Статус MOEX нужен всем экранам. Кэшируем на 2 минуты, чтобы Layout и
+  // «Рынок» не дёргали расписание на каждый переход.
+  let marketStatusCache = { at: 0, data: null };
+  const MARKET_STATUS_TTL_MS = 2 * 60 * 1000;
   // accountId персональной песочницы на каждого пользователя (ключ — userKey).
   // Раньше была ОДНА глобальная переменная → все юзеры делили один счёт. Теперь — у каждого свой.
   const accountByUser = new Map();
@@ -115,6 +120,33 @@ export function createInvest({ httpsJson, config }) {
     return data;
   }
 
+  /**
+   * Статус торгов MOEX. Сначала спрашиваем расписание у T-Invest; при любой
+   * ошибке отдаём ориентировочный статус (source='fallback'), а не «Онлайн».
+   */
+  async function getMarketStatus() {
+    if (marketStatusCache.data && Date.now() - marketStatusCache.at < MARKET_STATUS_TTL_MS) {
+      return marketStatusCache.data;
+    }
+    const now = new Date();
+    try {
+      // T-Invest: метод называется TradingSchedules (без Get), а from не может
+      // быть раньше текущей даты. Берём сегодня и неделю вперёд.
+      const to = new Date(now.getTime() + 8 * 24 * 60 * 60 * 1000);
+      const schedule = await investCall('InstrumentsService/TradingSchedules', {
+        exchange: 'MOEX', from: now.toISOString(), to: to.toISOString(),
+      });
+      const data = deriveScheduleStatus(schedule, now);
+      if (data) {
+        marketStatusCache = { at: Date.now(), data };
+        return data;
+      }
+    } catch { /* ниже — честный fallback */ }
+    const data = fallbackMarketStatus(now);
+    marketStatusCache = { at: Date.now(), data };
+    return data;
+  }
+
   async function getQuote(ticker) {
     const key = ticker.toUpperCase();
     const cached = quotesCache.get(key);
@@ -168,19 +200,20 @@ export function createInvest({ httpsJson, config }) {
   // Ключ userKey = id пользователя (или стабильный clientId для анонимов).
   // existingAccountId — счёт, уже сохранённый в user_state/sandbox_accounts:
   // после cold start его нельзя терять и создавать новый с грантом.
-  async function openSandbox(userKey = 'anon', existingAccountId = null) {
+  async function openSandbox(userKey = 'anon', existingAccountId = null, { allowFixed = true } = {}) {
     if (existingAccountId) {
       accountByUser.set(userKey, existingAccountId);
       return existingAccountId;
     }
     // Если в env зафиксирован один счёт — используем его (демо-режим).
     // Пополнения здесь больше нет: фиксированный счёт тоже не «печатает» деньги.
-    if (FIXED_ACCOUNT_ID) {
+    // allowFixed=false — запасной путь, когда общий счёт уже занят другим ключом.
+    if (allowFixed && FIXED_ACCOUNT_ID) {
       accountByUser.set(userKey, FIXED_ACCOUNT_ID);
       return FIXED_ACCOUNT_ID;
     }
     const cached = accountByUser.get(userKey);
-    if (cached) return cached;
+    if (cached && (allowFixed || cached !== FIXED_ACCOUNT_ID)) return cached;
     // Новый пользователь → свой собственный счёт песочницы + разовый стартовый грант.
     const data = await investCall('SandboxService/OpenSandboxAccount', {});
     const accountId = data?.accountId;
@@ -259,6 +292,7 @@ export function createInvest({ httpsJson, config }) {
 
   return {
     investCall, getAllShares, getShare, getLastPrice, computeRisk, getRisk, getQuote,
+    getMarketStatus,
     listSandboxAccounts, getRubBalance, openSandbox,
     sandboxPayIn, getPortfolio, resolveTradeableShare, getCandles, getBrand,
     getTradableShares, fixedAccountId: FIXED_ACCOUNT_ID,

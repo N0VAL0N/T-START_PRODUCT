@@ -278,46 +278,46 @@ export default function Profile({ userData }) {
       {tab === 'overview' && (
         <>
           {/* ---------- доходность ---------- */}
-          <section className="rounded-3xl bg-gray-900 dark:bg-[#1e1e1e] border border-gray-800 p-5 mb-4 text-white">
+          <section className="rounded-3xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 p-5 mb-4 text-gray-900 dark:text-white">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-bold text-gray-400 uppercase tracking-wide">Доходность</p>
+                <p className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wide">Доходность</p>
                 <p className={`text-4xl font-extrabold mt-1 flex items-center gap-2 ${
-                  isUp ? 'text-emerald-400' : isDown ? 'text-red-400' : 'text-white'
+                  isUp ? 'text-emerald-600 dark:text-emerald-400' : isDown ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'
                 }`}>
                   {isUp ? <TrendingUp size={26} /> : isDown ? <TrendingDown size={26} /> : null}
                   {returnPct > 0 ? '+' : ''}{returnPct.toFixed(1)}%
                 </p>
-                <p className={`text-sm mt-1 ${isUp ? 'text-emerald-400' : isDown ? 'text-red-400' : 'text-gray-400'}`}>
+                <p className={`text-sm mt-1 ${isUp ? 'text-emerald-600 dark:text-emerald-400' : isDown ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'}`}>
                   {signed(totalPnl)} всего
                 </p>
               </div>
-              <div className="w-11 h-11 rounded-2xl bg-yellow-400/15 text-yellow-400 flex items-center justify-center shrink-0">
+              <div className="w-11 h-11 rounded-2xl bg-yellow-400/15 text-yellow-600 dark:text-yellow-400 flex items-center justify-center shrink-0">
                 <Wallet size={22} />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2 mt-4">
-              <div className="rounded-xl bg-white/5 px-3 py-2">
-                <p className="text-[10px] text-gray-400 uppercase font-bold">Портфель</p>
+              <div className="rounded-xl bg-gray-50 dark:bg-white/5 px-3 py-2">
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Портфель</p>
                 <p className="text-sm font-bold mt-0.5">{fmtPrice(portfolioValue)}</p>
               </div>
-              <div className="rounded-xl bg-white/5 px-3 py-2">
-                <p className="text-[10px] text-gray-400 uppercase font-bold">Свободно</p>
+              <div className="rounded-xl bg-gray-50 dark:bg-white/5 px-3 py-2">
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Свободно</p>
                 <p className="text-sm font-bold mt-0.5">{fmtPrice(balance)}</p>
               </div>
-              <div className="rounded-xl bg-white/5 px-3 py-2">
-                <p className="text-[10px] text-gray-400 uppercase font-bold">Вложено</p>
+              <div className="rounded-xl bg-gray-50 dark:bg-white/5 px-3 py-2">
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Вложено</p>
                 <p className="text-sm font-bold mt-0.5">{fmtPrice(costBasis)}</p>
               </div>
-              <div className="rounded-xl bg-white/5 px-3 py-2">
-                <p className="text-[10px] text-gray-400 uppercase font-bold">Зафиксировано</p>
-                <p className={`text-sm font-bold mt-0.5 ${realizedPnl > 0 ? 'text-emerald-400' : realizedPnl < 0 ? 'text-red-400' : ''}`}>
+              <div className="rounded-xl bg-gray-50 dark:bg-white/5 px-3 py-2">
+                <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Зафиксировано</p>
+                <p className={`text-sm font-bold mt-0.5 ${realizedPnl > 0 ? 'text-emerald-600 dark:text-emerald-400' : realizedPnl < 0 ? 'text-red-600 dark:text-red-400' : ''}`}>
                   {signed(realizedPnl)}
                 </p>
               </div>
             </div>
-            <p className="text-[11px] text-gray-500 mt-3">С учётом текущей рыночной цены бумаг. Расходы уже в цене сделки.</p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-3">С учётом текущей рыночной цены бумаг. Расходы уже в цене сделки.</p>
           </section>
 
           {/* ---------- быстрые действия ---------- */}

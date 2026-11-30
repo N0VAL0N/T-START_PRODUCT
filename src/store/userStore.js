@@ -371,7 +371,7 @@ export const useUserStore = create(
       // Применяем снимок с сервера (/api/me) после входа/перезагрузки.
       // Прогресс (главы, экзамен) восстанавливаем из БД, а не из IndexedDB:
       // иначе на новом устройстве/после очистки кэша всё выглядело «локальным».
-      applyServerState: (state) =>
+      applyServerState: (state, { mergeChapters = false } = {}) =>
         set((s) => {
           if (!s.userData || !state || typeof state !== 'object') return s;
           const next = { ...s.userData };
@@ -384,10 +384,14 @@ export const useUserStore = create(
           // клиент не должен открывать новый счёт с повторным грантом.
           if (state.sandboxAccountId !== undefined) next.sandboxAccountId = state.sandboxAccountId || null;
 
-          // Главы и экзамен — серверная база. Локальный кэш не объединяем:
-          // иначе прогресс предыдущего аккаунта на этом браузере перетекал бы в новый.
+          // Главы и экзамен — серверная база. Для ТОГО ЖЕ пользователя сохраняем
+          // локальные главы, чей PUT не успел уйти (офлайн): иначе серверный
+          // снимок стирал уже пройденный прогресс. При смене аккаунта mergeChapters
+          // выключен, поэтому чужие главы не перетекают.
           const toIds = (list) => (Array.isArray(list) ? list.map(Number).filter((n) => Number.isFinite(n)) : []);
-          next.chaptersDone = [...new Set(toIds(state.chaptersDone))].sort((a, b) => a - b);
+          const serverChapters = toIds(state.chaptersDone);
+          const localChapters = mergeChapters ? toIds(s.userData.chaptersDone) : [];
+          next.chaptersDone = [...new Set([...serverChapters, ...localChapters])].sort((a, b) => a - b);
           next.examPassed = state.examPassed === true;
 
           // Остальной некритичный прогресс/настройки берём с сервера как есть.

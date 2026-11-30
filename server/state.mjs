@@ -30,7 +30,9 @@ export function roundMoney(value) {
 export function sellExecutionPrice(marketPrice) {
   const p = roundMoney(marketPrice);
   if (!Number.isFinite(p) || p <= 0) return 0;
-  return Math.max(1, roundMoney(p * (1 - SELL_SPREAD_RATE)));
+  // Не поднимаем цену до 1 ₽: на бумагах дешевле рубля это создавало
+  // прибыль из воздуха. Если после спреда получается 0 — сделка невозможна.
+  return roundMoney(p * (1 - SELL_SPREAD_RATE));
 }
 
 // Поля, которые клиент присылает сам: прогресс, настройки, локальная аналитика.
@@ -213,7 +215,11 @@ export function normalizeEconomy(data) {
     .filter((s) => /^[A-Z]{1,10}$/.test(s.ticker));
 
   const portfolio = roundMoney(stocks.reduce((sum, s) => sum + s.price * s.qty, 0));
-  const investedTotal = Math.max(roundMoney(d.investedTotal), portfolio);
+  // Старое значение не «поднимаем» до portfolio: Math.max мог раздувать
+  // себестоимость на копейках округления. Если поля нет — берём portfolio.
+  const investedTotal = d.investedTotal == null
+    ? portfolio
+    : Math.max(0, roundMoney(d.investedTotal));
   const realizedPnl = roundMoney(d.realizedPnl);
   // Сумма пополнений (стартовый капитал + /api/deposit) — знаменатель доходности.
   // Сделками она не меняется, поэтому после полной продажи позиций метрика

@@ -14,5 +14,6 @@ const roundMoney = (value) => {
 export function sellExecutionPrice(marketPrice) {
   const p = roundMoney(marketPrice);
   if (!Number.isFinite(p) || p <= 0) return 0;
-  return Math.max(1, roundMoney(p * (1 - SELL_SPREAD_RATE)));
+  // Зеркало server/state.mjs: никакого пола в 1 ₽ на дешёвых бумагах.
+  return roundMoney(p * (1 - SELL_SPREAD_RATE));
 }

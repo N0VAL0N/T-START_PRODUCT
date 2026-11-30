@@ -121,9 +121,15 @@ export function ensureSchema() {
           account_id TEXT NOT NULL,
           amount     INTEGER NOT NULL,
           day        DATE NOT NULL,
+          status     TEXT NOT NULL DEFAULT 'confirmed',
+          request_id TEXT,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
       `);
+      // Резерв фиксируется ДО HTTP-вызова брокера, иначе успешный payin с
+      // откатившимся commit снова открывал дневной лимит.
+      await pool.query("ALTER TABLE sandbox_payins ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed'");
+      await pool.query('ALTER TABLE sandbox_payins ADD COLUMN IF NOT EXISTS request_id TEXT');
       await pool.query(`
         CREATE INDEX IF NOT EXISTS sandbox_payins_key_day_idx ON sandbox_payins (user_key, day);
       `);

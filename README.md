@@ -59,17 +59,21 @@
   остаётся `QUEUED`, повтор отправляет тот же ключ, а зависшие `EXECUTING` старше 2 минут
   подбираются `retryQueued`. Обещания «уйдёт автоматически» из чата убраны.
 - **`/api/invest/payin` с потолком.** Сумма и дневной лимит (5 000 ₽, МСК) пишутся в
-  `sandbox_payins`; денежная ручка остаётся под общим `moneyLimiter`.
-- **Реальный счёт честно выключен.** Пока `/api/mcp` отвечает `501`, форма карты и
-  переключатель «real» убраны, а `accountMode`/`cardMask` больше не принимаются от клиента.
+  `sandbox_payins`. Резерв фиксируется до HTTP-вызова брокера, поэтому успешный payin
+  не может «потеряться» при откате транзакции. Денежная ручка под общим `moneyLimiter`.
+- **Реальный счёт через MCP подготовлен, но не включён.** В настройках есть кнопка ввода
+  кода; сервер сверяет его с `MCP_ACCESS_CODE` из ENV (не T-Bank ID), выдаёт httpOnly-cookie
+  на 15 минут. `/api/mcp` после проверки кода отвечает `501 MCP_TRANSPORT_NOT_CONFIGURED`,
+  пока не задан транспорт. Ложный `accountMode='real'` по-прежнему невозможен.
 - **Доходность от пополнений.** В `user_state` появился `depositedTotal` (стартовый капитал
   + все `/api/deposit`, включая бонус за первый урок). `profitability = realizedPnl / depositedTotal`,
   поэтому после продажи всех позиций (`investedTotal = 0`) метрика не обнуляется.
   У старых профилей поле бэкфиллится в `GET /api/me` по таблице `deposits`.
 - **Экзамен = один вход в карточку.** Блоки `AssetDetail` больше не открываются по номерам глав:
   сначала изучаешь темы в путешествии, затем сдаёшь экзамен (`data/exam.js`, 6 вопросов) — и
-  открываются все блоки и торговля. После сдачи плашка экзамена исчезает. При ошибках показывается
-  разбор: свой ответ, правильный ответ, короткое объяснение и ссылка на урок (`/story?chapter=N`).
+  открываются все блоки и торговля. Ключ ответов хранится только в `server/exam.mjs` и не
+  попадает в клиентский бандл; разбор приходит после неудачной попытки. При ошибках показывается
+  свой ответ, правильный ответ, короткое объяснение и ссылка на урок (`/story?chapter=N`).
 - **Дашборд.** В мини-списке только 3 бумаги, остальные — за кнопкой «Ещё … в портфеле» (ведёт в
   `/portfolio`). Строка бумаги кликабельна и открывает `/asset/:ticker`; справа показывается
   стоимость всей позиции (цена × количество), а не цена одной акции.
@@ -94,25 +98,27 @@
 
 | Файл | Что делает |
 |------|------------|
-| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade*`, `/api/trades`, `/api/deposit*`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/invest/*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
+| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade*`, `/api/trades`, `/api/deposit*`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/market/status`, `/api/mcp/*`, `/api/invest/*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
 | `config.mjs` | Загрузка `.env` и переменных окружения (ключи, лимиты, порт, флаги). |
 | `tls.mjs` | Настройка HTTPS и сертификатов (Минцифры), если заданы. |
 | `auth.mjs` | Регистрация/вход/выход и сессия в httpOnly-cookie (HMAC-JWT на `JWT_SECRET`). Без `JWT_SECRET` аккаунты выключены (fail-closed). |
 | `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки (идемпотентные по `clientOrderId`), история `GET /api/trades` с `beforeId`-пагинацией и агрегатами, пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
 | `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `sellExecutionPrice` (расходы 0,3% уже в цене продажи), `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`), константы `QUEST_REWARD`, `MAX_HOLDING_ROWS`. Её же покрывают тесты. |
-| `db.mjs` | Пул Postgres (Vercel/Neon), проверка TLS-сертификата (для локальной отладки `TSTART_DB_INSECURE_TLS=1`), ленивые миграции схемы (`users` с `token_version` и UNIQUE по `lower(username)`, `user_state`, `deposits` с днём МСК, `sandbox_accounts`, `sandbox_payins`, `trades` с `name`/`DOUBLE PRECISION price`/`UNIQUE (user_id, client_order_id)`, `orders` с `broker_request_id`/`executing_at`, `rate_limits`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
+| `db.mjs` | Пул Postgres (Vercel/Neon), проверка TLS-сертификата (для локальной отладки `TSTART_DB_INSECURE_TLS=1`), ленивые миграции схемы (`users` с `token_version` и UNIQUE по `lower(username)`, `user_state`, `deposits` с днём МСК, `sandbox_accounts`, `sandbox_payins` с `status`/`request_id` (резерв до HTTP), `trades` с `name`/`DOUBLE PRECISION price`/`UNIQUE (user_id, client_order_id)`, `orders` с `broker_request_id`/`executing_at`, `rate_limits`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
 | `errors.mjs` | Единый формат ошибок: `apiError` (`code` → HTTP-статус) и `toHttpError` (детали 5xx наружу не уходят). |
 | `ratelimit.mjs` | Лимитеры по ключу: `createLimiter` (память — логин, ИИ-чат) и `createDbLimiter` (окно в `rate_limits`, общее для инстансов — денежные ручки). |
 | `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку только после экзамена. |
 | `exam.mjs` | Серверная проверка экзамена: `scoreExam(answers)` сверяет индексы с `src/data/exam.js`; клиент не может прислать `examPassed`. |
-| `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель, свечи. |
+| `market.mjs` | Статус MOEX: `InstrumentsService/TradingSchedules` → `deriveScheduleStatus`; при недоступности API — `fallbackMarketStatus` (будни, 10:00–18:50 МСК) с пометкой `source='fallback'`. |
+| `mcp.mjs` | Доступ к реальному контуру: код из `MCP_ACCESS_CODE` сравнивается через `timingSafeEqual` по SHA-256, выдаётся httpOnly-cookie на 15 минут. Без кода/секрета — fail-closed. Транспорт ещё не вызывается. |
+| `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель, свечи, статус торгов MOEX. |
 | `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `EXECUTING` → `EXECUTED`/`FAILED_TEMP`, `QUEUED` для ретраев. `sharesToLots()` пересчитывает штуки в лоты по `lot` из справочника MOEX (меньше лота → `409 LOT_TOO_SMALL`). Заявка принадлежит владельцу (`ownerKey`), чужие id → `403 ORDER_NOT_OWNED`. Перед брокером — атомарный `claim`, поэтому повтор/второй инстанс не исполнят заявку дважды. Все методы async, хранилище инжектится. |
 | `orderStore.mjs` | Хранилище заявок: `createMemoryOrderStore()` (локально/тесты) и `createDbOrderStore()` (таблица `orders` в Postgres). `list` отдаёт только `PENDING_CONFIRM`/`QUEUED`; `listRecoverable` добавляет зависшие `EXECUTING` и не раскрывает `ownerKey`. |
 | `validators.mjs` | Валидация входных данных (тикеры, лоты, направления). |
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, keyset/идемпотентность/retry), `achievements` (прогресс, XP и уровни профиля), `exam` (валидность вопросов + серверный `scoreExam`), `day` (граница суток Europe/Moscow) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db`, `orders.db`, `ratelimit.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
+| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, keyset/идемпотентность/retry), `achievements` (прогресс, XP и уровни профиля), `exam` (валидность вопросов + серверный `scoreExam`), `day` (граница суток Europe/Moscow), `candles` (разные таймфреймы), `market` (сессия MOEX + fallback), `mcp` (код/сессия/fail-closed) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db`, `orders.db`, `ratelimit.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -161,12 +167,12 @@
 | Файл | Что делает |
 |------|------------|
 | `Dashboard.jsx` | Главная: баланс, стоимость портфеля, цель, мини-список из 3 бумаг (клик → `/asset/:ticker`, справа стоимость позиции; остальные — через «Ещё» → `/portfolio`), кнопка «Пополнить» (`DepositModal`), вход в чат и историю. |
-| `Market.jsx` | Каталог акций: поиск, фильтры, ленивая подгрузка. Логика — в `hooks/useMarket.js`. Риск — `components/ui/RiskPill`. |
-| `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Все блоки и торговля открываются только после сдачи экзамена (`examPassed`), главы больше не являются ключами. |
+| `Market.jsx` | Каталог акций: поиск, фильтры, ленивая подгрузка. Логика — в `hooks/useMarket.js`. Риск — `components/ui/RiskPill`. Статус сессии — `GET /api/market/status`, не «Онлайн». |
+| `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Таймфреймы: день/неделя — часовые свечи, месяц — дневные, год — недельные. Все блоки и торговля открываются только после сдачи экзамена (`examPassed`), главы больше не являются ключами. |
 | `Portfolio.jsx` | Портфель: агрегированные позиции (`aggregateHoldings`), живые цены (`useQuotes`), стоимость и изменение. |
 | `Story.jsx` | «Хроники»: главы, квизы, озвучка и авточтение. Озвучка — `hooks/useSpeech.js`. Защита от петли автоплеера через `spokenStepRef`. Deep-link `/story?chapter=N` открывает урок из разбора ошибок экзамена; после ответа на квиз лишней кнопки «Завершить главу» нет. |
 | `Profile.jsx` | Профиль: карточка с редактированием имени/био и аватаром (`AvatarEditor`), уровень/XP, вкладки «Обзор / История / Достижения». В обзоре — доходность (`aggregateHoldings` + `useQuotes`, реализованный и нереализованный результат), быстрые действия, цель и компактные достижения; история — встроенный `TradeHistoryPage`. |
-| `SettingsPage.jsx` | Настройки: демо-счёт (Sandbox), аналитика, выход. Реальный счёт честно помечен как недоступный до подключения MCP. |
+| `SettingsPage.jsx` | Настройки: демо-счёт (Sandbox), доступ к MCP по коду из ENV, аналитика, выход. Код не попадает в бандл; реальные заявки не отправляются до подключения транспорта. |
 | `Tournament.jsx` | «Дружеский вызов»: лидерборд по реальным котировкам, инвайт-код (хеш имени + случайность). |
 | `Wardrobe.jsx` | Гардероб нарядов маскота: превью, разблокировка, надевание. |
 | `Onboarding.jsx` | Первый запуск: имя + цель. |
@@ -238,11 +244,13 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 |---|---|
 | `DATABASE_URL` | Postgres (Vercel Postgres/Neon; подойдут и `POSTGRES_URL`/`DATABASE_URL_UNPOOLED`). Схема создаётся лениво при первом запросе. Без неё работает только локальный режим без аккаунтов. |
 | `JWT_SECRET` | Подпись сессионной cookie. Без него `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade` отвечают `503 ACCOUNTS_DISABLED` (fail-closed). |
-| `REAL_ACCESS_KEY` | Ключ-пароль для перехода в REAL-режим; пусто — режим недоступен. |
+| `MCP_ACCESS_CODE` | Код доступа к реальному контуру MCP (вводится в настройках). Пусто — доступ выключен. Это не T-Bank ID. |
+| `MCP_URL`, `MCP_TOKEN` | Заготовка транспорта MCP. Пока не используются для вызовов: `/api/mcp` честно отвечает `501`. |
+| `TSTART_MCP_COOKIE_SECURE` | `0` — отключить `Secure` у cookie MCP для локальной разработки по http. На Vercel не задавать. |
 
 ## Тесты
 ```bash
-npm test        # node --test: 59 тестов без БД и сети (+3 интеграционных, по умолчанию skip)
+npm test        # node --test: 70 тестов без БД и сети (+3 интеграционных, по умолчанию skip)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
@@ -266,8 +274,8 @@ RUN_DB_TESTS=1 npm test                     # bash
 $env:RUN_DB_TESTS='1'; npm test             # PowerShell
 ```
 
-Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1` —
-**62/62 зелёные** (проверено 30.11.2026).
+Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1`
+запускаются все **73** теста; три интеграционных требуют живую БД и не входят в обычный прогон.
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, сохранение доходности после полной продажи

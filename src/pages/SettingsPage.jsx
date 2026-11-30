@@ -1,15 +1,70 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, LogOut, Activity, CreditCard, Lock } from 'lucide-react';
+import {
+  ChevronLeft, ChevronRight, LogOut, Activity, CreditCard, KeyRound,
+  Loader2, ShieldCheck, Lock,
+} from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
 import { useUserStore } from '../store/userStore';
 import { logout as apiLogout } from '../api/auth';
+import { getMcpStatus, unlockMcp, lockMcp } from '../api/mcp';
 
 export default function SettingsPage({ userData }) {
   const navigate = useNavigate();
   const [modalType, setModalType] = useState(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState(null);
+  const [mcpCode, setMcpCode] = useState('');
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpError, setMcpError] = useState('');
+  const [mcpMessage, setMcpMessage] = useState('');
 
   const resetStoreAccount = useUserStore((s) => s.resetAccount);
+
+  const openMcp = async () => {
+    setMcpOpen(true);
+    setMcpError('');
+    setMcpMessage('');
+    setMcpCode('');
+    try {
+      setMcpStatus(await getMcpStatus());
+    } catch (e) {
+      setMcpError(e?.message || 'Не удалось проверить доступ к MCP.');
+    }
+  };
+
+  const submitMcpCode = async (e) => {
+    e.preventDefault();
+    const code = mcpCode.trim();
+    if (!code || mcpBusy) return;
+    setMcpBusy(true);
+    setMcpError('');
+    setMcpMessage('');
+    try {
+      const r = await unlockMcp(code);
+      setMcpCode('');
+      setMcpStatus((prev) => ({ ...(prev || {}), enabled: true, unlocked: true, transportReady: r.transportReady }));
+      setMcpMessage(r.message || 'Код принят.');
+    } catch (err) {
+      setMcpError(err?.message || 'Неверный код доступа.');
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const lockMcpAccess = async () => {
+    setMcpBusy(true);
+    setMcpError('');
+    try {
+      await lockMcp();
+      setMcpStatus((prev) => ({ ...(prev || {}), unlocked: false, expiresAt: null }));
+      setMcpMessage('Доступ к MCP закрыт.');
+    } catch (err) {
+      setMcpError(err?.message || 'Не удалось закрыть доступ.');
+    } finally {
+      setMcpBusy(false);
+    }
+  };
 
   // Выход: закрываем серверную сессию (cookie), чистим локальный кэш и
   // возвращаемся к экрану входа. Перезагрузка нужна, чтобы App перечитал /api/me.
@@ -31,16 +86,22 @@ export default function SettingsPage({ userData }) {
       <div className="space-y-6">
         <div>
           <p className="text-xs font-bold text-gray-500 mb-2 px-2">АККАУНТ</p>
-          <div className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 opacity-80">
+          <button
+            type="button"
+            onClick={openMcp}
+            className="w-full text-left p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 hover:border-yellow-400 transition-colors"
+          >
             <div className="flex items-center gap-3 text-gray-900 dark:text-white">
               <CreditCard size={20} className="text-gray-400" />
               <div>
-                <p className="font-medium text-sm">Реальный счёт</p>
-                <p className="text-xs text-gray-500">Пока недоступен: боевой контур MCP не подключён.</p>
+                <p className="font-medium text-sm">Реальный счёт (MCP)</p>
+                <p className="text-xs text-gray-500">
+                  Доступ по коду из серверного окружения. Реальные заявки пока не подключены.
+                </p>
               </div>
             </div>
-            <Lock size={18} className="text-gray-400" />
-          </div>
+            <KeyRound size={18} className="text-gray-400 shrink-0" />
+          </button>
         </div>
 
         <div>
@@ -72,6 +133,75 @@ export default function SettingsPage({ userData }) {
                 <span className="text-gray-500">{log.time}</span>
               </div>
             ))}
+          </div>
+        </SettingsModal>
+      )}
+
+      {mcpOpen && (
+        <SettingsModal title="Доступ к реальному счёту" onClose={() => setMcpOpen(false)}>
+          <div className="space-y-4 text-sm">
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Введи код, который задан в переменной <code className="font-mono">MCP_ACCESS_CODE</code> на сервере
+              (Vercel). Это не T-Bank ID: код проверяется на бэкенде и в браузер не сохраняется.
+            </p>
+
+            {mcpStatus?.enabled === false && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs">
+                <Lock size={15} className="inline mr-1" />
+                Доступ выключен: на сервере не задан <code className="font-mono">MCP_ACCESS_CODE</code>.
+              </div>
+            )}
+
+            {mcpStatus?.unlocked ? (
+              <div className="p-3 rounded-xl bg-green-50 dark:bg-green-500/10 text-green-700 dark:text-green-300 text-xs">
+                <ShieldCheck size={16} className="inline mr-1" />
+                Доступ подтверждён на 15 минут.
+                {mcpStatus.transportReady
+                  ? ' Транспорт MCP настроен, но реальные вызовы ещё не реализованы.'
+                  : ' Транспорт MCP ещё не подключён на сервере.'}
+              </div>
+            ) : (
+              <form onSubmit={submitMcpCode} className="space-y-3">
+                <label className="block">
+                  <span className="text-[11px] font-bold text-gray-500 uppercase">Код доступа</span>
+                  <input
+                    type="password"
+                    value={mcpCode}
+                    onChange={(e) => setMcpCode(e.target.value)}
+                    autoComplete="one-time-code"
+                    maxLength={128}
+                    disabled={mcpStatus?.enabled === false || mcpBusy}
+                    className="mt-1 w-full px-3 py-3 rounded-xl bg-gray-50 dark:bg-[#121212] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white outline-none focus:border-yellow-400 disabled:opacity-50"
+                    placeholder="••••••••"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={!mcpCode.trim() || mcpBusy || mcpStatus?.enabled === false}
+                  className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {mcpBusy ? <Loader2 size={17} className="animate-spin" /> : <KeyRound size={17} />}
+                  Подтвердить код
+                </button>
+              </form>
+            )}
+
+            {mcpStatus?.unlocked && (
+              <button
+                type="button"
+                onClick={lockMcpAccess}
+                disabled={mcpBusy}
+                className="w-full py-2.5 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-800 dark:text-gray-200 font-bold text-xs hover:opacity-90 disabled:opacity-50"
+              >
+                Закрыть доступ
+              </button>
+            )}
+
+            {mcpMessage && <p className="text-xs text-green-600 dark:text-green-400">{mcpMessage}</p>}
+            {mcpError && <p className="text-xs text-red-500">{mcpError}</p>}
+            <p className="text-[11px] text-gray-400">
+              Реальные заявки не отправляются: контур подготовлен, но не включён.
+            </p>
           </div>
         </SettingsModal>
       )}

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Client } from 'pg';
 import { createConfig } from '../config.mjs';
-import { STOCK_EXAM } from '../../src/data/exam.js';
+import { EXAM_ANSWER_KEY } from '../exam.mjs';
 
 const SERVER_DIR = fileURLToPath(new URL('..', import.meta.url));
 const cfg = createConfig(fileURLToPath(new URL('../..', import.meta.url)));
@@ -159,15 +159,16 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     r = await call('/api/state', { method: 'PUT', body: { chaptersDone: [1, 2, 3] } });
     assert.equal(r.status, 200);
 
-    const wrongAnswers = STOCK_EXAM.map(() => 0);
+    const wrongAnswers = EXAM_ANSWER_KEY.map((a) => (a + 1) % 3);
     r = await call('/api/exam/submit', { method: 'POST', body: { answers: wrongAnswers } });
     assert.equal(r.status, 200);
-    assert.equal(r.json.passed, wrongAnswers.every((a, i) => a === STOCK_EXAM[i].correct), 'сервер сверяет ответы');
-    const correctAnswers = STOCK_EXAM.map((q) => q.correct);
+    assert.equal(r.json.passed, false, 'сервер сверяет ответы');
+    assert.ok(Array.isArray(r.json.review) && r.json.review.length > 0, 'разбор ошибок после попытки');
+    const correctAnswers = EXAM_ANSWER_KEY;
     r = await call('/api/exam/submit', { method: 'POST', body: { answers: correctAnswers } });
     assert.equal(r.status, 200);
     assert.equal(r.json.passed, true);
-    assert.equal(r.json.score, STOCK_EXAM.length);
+    assert.equal(r.json.score, EXAM_ANSWER_KEY.length);
 
     r = await call('/api/me');
     assert.deepEqual(r.json.state.chaptersDone, [1, 2, 3], 'главы сохранены на сервере');
@@ -257,7 +258,7 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
       );
     } else {
       assert.ok(
-        ['NO_PRICE', 'INSUFFICIENT_FUNDS', 'RATE_LIMITED'].includes(r.json?.error),
+        ['NO_PRICE', 'INSUFFICIENT_FUNDS', 'RATE_LIMITED', 'LOT_NOT_MULTIPLE'].includes(r.json?.error),
         `неожиданная ошибка сделки: ${r.status} ${JSON.stringify(r.json)}`,
       );
     }

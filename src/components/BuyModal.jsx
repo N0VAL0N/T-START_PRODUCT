@@ -34,17 +34,20 @@ const StockCard = ({ stock }) => (
   </div>
 );
 
-// Селектор количества (не больше maxQty: для продажи — сколько есть на счёте)
-const QuantitySelector = ({ quantity, setQuantity, maxQty = 500 }) => {
-  const handleMinus = () => setQuantity(Math.max(1, quantity - 1));
-  const handlePlus = () => setQuantity(Math.min(maxQty, quantity + 1));
-  const atMin = quantity <= 1;
+// Селектор количества (не больше maxQty: для продажи — сколько есть на счёте).
+// Шаг равен лоту бумаги: брокер не принимает некратное лоту количество.
+const QuantitySelector = ({ quantity, setQuantity, maxQty = 500, step = 1 }) => {
+  const handleMinus = () => setQuantity(Math.max(step, quantity - step));
+  const handlePlus = () => setQuantity(Math.min(maxQty, quantity + step));
+  const atMin = quantity <= step;
   const atMax = quantity >= maxQty;
   const btn = 'w-10 h-10 rounded-full border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-500 transition-colors';
 
   return (
     <div className="mb-6">
-      <p className="text-xs text-gray-500 mb-2">Количество</p>
+      <p className="text-xs text-gray-500 mb-2">
+        Количество{step > 1 ? ` · 1 лот = ${step} шт.` : ''}
+      </p>
       <div className="flex items-center justify-center gap-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
         <button
           onClick={handleMinus}
@@ -137,8 +140,10 @@ export default function BuyModal({
   stock, activeOutfit, onBack, onBuy,
   mode = 'buy', balance = 0, maxQty = 500, error = '', busy = false,
 }) {
-  const [quantity, setQuantity] = useState(1);
+  const lot = Math.max(1, Math.floor(Number(stock?.lot) || 1));
+  const [quantity, setQuantity] = useState(lot);
   const isSell = mode === 'sell';
+
   const title = isSell ? 'Продажа' : 'Покупка';
   const actionLabel = isSell ? 'Продать на' : 'Купить на';
   const tipText = isSell
@@ -187,7 +192,7 @@ export default function BuyModal({
           {/* Левая колонка */}
           <div>
             <StockCard stock={stock} />
-            <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
+            <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} step={lot} />
             <PriceDetails quantity={quantity} price={executionPrice} balance={balance} mode={mode} />
             <ErrorNote text={error || hint} />
           </div>
@@ -202,7 +207,7 @@ export default function BuyModal({
               <TradeButton onClick={handleBuy} disabled={disabled}>{buttonText}</TradeButton>
             </div>
             <p className="text-[10px] text-gray-400 mt-4">
-              Демо-данные, не актуальные котировки.
+              Котировки T-Invest API. Сделки — в тестовой песочнице.
             </p>
           </div>
         </div>
@@ -233,7 +238,7 @@ export default function BuyModal({
         </div>
 
         <StockCard stock={stock} />
-        <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
+        <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} step={lot} />
         <PriceDetails quantity={quantity} price={executionPrice} balance={balance} mode={mode} />
         <ErrorNote text={error || hint} />
         
@@ -245,7 +250,7 @@ export default function BuyModal({
         <TradeButton onClick={handleBuy} disabled={disabled}>{buttonText}</TradeButton>
         
         <p className="text-[10px] text-gray-400 text-center mt-4">
-          Демо-данные, не актуальные котировки.
+          Котировки T-Invest API. Сделки — в тестовой песочнице.
         </p>
       </div>
     </div>

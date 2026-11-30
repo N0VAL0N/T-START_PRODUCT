@@ -42,8 +42,16 @@ export function createConfig(root) {
     DB_CA_CERT: ENV.DATABASE_CA_CERT ? String(ENV.DATABASE_CA_CERT).replace(/\\n/g, '\n') : null,
         // Секрет для подписи сессионных JWT. Нет секрета — аккаунты выключены (fail-closed).
     JWT_SECRET: ENV.JWT_SECRET || null,
-    // Ключ-пароль для перехода в REAL-режим (реальный портфель). Задаётся в ENV (Vercel).
-    // Пусто — REAL-режим недоступен.
+    // Доступ к реальному контуру MCP: код задаётся только в ENV (Vercel),
+    // в клиентский бандл не попадает. Пусто — доступ выключен.
+    MCP_ACCESS_CODE: ENV.MCP_ACCESS_CODE || null,
+    // Транспорт MCP ещё не реализован. Поля оставлены, чтобы UI честно показывал
+    // готовность контура, а не включал его на клиенте.
+    MCP_URL: ENV.MCP_URL || null,
+    MCP_TOKEN: ENV.MCP_TOKEN || null,
+    // Для локальной разработки на http можно отключить Secure у cookie доступа.
+    MCP_COOKIE_SECURE: ENV.TSTART_MCP_COOKIE_SECURE !== '0',
+    // Старое имя оставлено для обратной совместимости health/старых сборок.
     REAL_ACCESS_KEY: ENV.REAL_ACCESS_KEY || null,
     ENV,
   };

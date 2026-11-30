@@ -6,6 +6,7 @@ import { X, Send } from 'lucide-react';
 import Mascot from './Mascot';
 import MessageBubble from './chat/MessageBubble';
 import ThinkingBubble from './chat/ThinkingBubble';
+import MarketStatusPill from './MarketStatusPill';
 import { useChat } from '../hooks/useChat';
 
 export default function ChatModal({ onClose, userData, executeTrade, onTrade, trackEvent }) {
@@ -47,7 +48,10 @@ export default function ChatModal({ onClose, userData, executeTrade, onTrade, tr
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors"><X size={22} /></button>
+          <div className="flex items-center gap-2">
+            <MarketStatusPill />
+            <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors"><X size={22} /></button>
+          </div>
         </div>
 
         {/* Лента */}

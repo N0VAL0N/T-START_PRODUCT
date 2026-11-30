@@ -1,6 +1,7 @@
 import { NavLink } from 'react-router-dom';
 
 import { Home, BarChart2, User, Settings, Sun, Moon, BookOpen, Shirt, Trophy, Briefcase } from 'lucide-react';
+import MarketStatusBanner from './MarketStatusBanner';
 
 export default function Layout({ children, isDark, setIsDark }) {
   // ПК-навигация (как было) + Портфель.
@@ -66,6 +67,7 @@ export default function Layout({ children, isDark, setIsDark }) {
       <main className="flex-1 flex flex-col h-screen overflow-hidden relative">
         {/* pb-28 на мобилке: карточки уходят ПОД нижнюю панель, но не перекрываются ею. */}
         <div className="flex-1 overflow-y-auto p-4 md:p-8 pb-28 md:pb-8">
+          <MarketStatusBanner />
           {children}
         </div>
 

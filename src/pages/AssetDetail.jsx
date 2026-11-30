@@ -6,6 +6,7 @@ import { fmtPrice, fmtChange } from '../utils/format';
 import { holdingQty } from '../utils/portfolio';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
+import MarketStatusPill from '../components/MarketStatusPill';
 import StockExam from '../components/StockExam';
 import { useUserStore } from '../store/userStore';
 import { submitExam } from '../api/auth';
@@ -145,6 +146,8 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const [stock, setStock] = useState(cachedQuote?.price != null ? cachedQuote : null);
   const [candles, setCandles] = useState(null);
   const [candleInterval, setCandleInterval] = useState('CANDLE_INTERVAL_DAY');
+  const [candleMeta, setCandleMeta] = useState(null);
+  const [candleError, setCandleError] = useState('');
   const [brand, setBrand] = useState(null);
   // Флаг «котировка уже загружалась» (не путать с «есть цена»): так мы отличаем
   // «ещё грузим» от «тикера нет».
@@ -203,8 +206,13 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         if (!alive) return;
         setCandles(res.candles);
         setCandleInterval(res.interval);
+        setCandleMeta({ timeframe: res.timeframe, label: res.label, hint: res.hint, count: res.candles.length });
       })
-      .catch(() => { /* оставляем предыдущий график */ })
+      .catch(() => {
+        if (!alive) return;
+        setCandles([]);
+        setCandleError('Не удалось загрузить свечи за этот период.');
+      })
       .finally(() => { if (alive) setPendingTimeframe(null); });
     return () => { alive = false; };
   }, [ticker, chartUnlocked, timeframe]);
@@ -213,6 +221,11 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   // а страница остаётся на месте (никакого полноэкранного спиннера).
   const chooseTimeframe = (tf) => {
     if (tf === timeframe) return;
+    // Старый график не оставляем: при ошибке сети иначе кажется, что кнопка
+    // не сработала и все таймфреймы показывают одно и то же.
+    setCandles(null);
+    setCandleError('');
+    setCandleMeta(null);
     setPendingTimeframe(tf);
     setTimeframe(tf);
   };
@@ -233,6 +246,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           <h1 className="text-lg font-bold text-gray-900 dark:text-white">{stock.name || stock.ticker}</h1>
           <p className="text-xs text-gray-500">{stock.ticker}</p>
         </div>
+        <MarketStatusPill />
       </header>
 
       <div className="max-w-3xl mx-auto px-4">
@@ -299,13 +313,19 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
                 </button>
               ))}
             </div>
+            <div className="flex items-center justify-between gap-2 mb-2 text-[11px] text-gray-500">
+              <span>
+                {candleMeta ? `${candleMeta.label} · ${candleMeta.hint}` : 'Выбранный период'}
+              </span>
+              {candleMeta && !candlesLoading && <span>{candleMeta.count} свечей</span>}
+            </div>
             <div className="relative bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-100 dark:border-gray-800 p-4">
               <div className={`transition-opacity duration-300 ${candlesLoading ? 'opacity-40' : 'opacity-100'}`}>
                 {candles && candles.length > 0 ? (
                   <CandleChart data={candles} interval={candleInterval} />
                 ) : (
-                  <div className="flex items-center justify-center text-gray-400" style={{ height: 220 }}>
-                    {candlesLoading ? 'Загружаем свечи…' : 'Нет данных'}
+                  <div className="flex items-center justify-center text-gray-400 text-sm" style={{ height: 220 }}>
+                    {candlesLoading ? 'Загружаем свечи…' : candleError || 'Нет данных за этот период'}
                   </div>
                 )}
               </div>
@@ -378,7 +398,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           </div>
         )}
 
-        <p className="text-[10px] text-gray-400 text-center mt-3">Демо-данные, не актуальные котировки. Не является ИИР.</p>
+        <p className="text-[10px] text-gray-400 text-center mt-3">Котировки T-Invest API. Сделки — в тестовой песочнице. Не является ИИР.</p>
       </div>
 
       {/* Экзамен: мини-тест, открывающий блоки и торговлю */}
@@ -386,10 +406,16 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         open={examOpen}
         onClose={() => setExamOpen(false)}
         onPass={async (answers) => {
+          let server = null;
           try {
             const r = await submitExam(answers);
+            server = r;
             if (!r?.passed) {
-              return { ok: false, message: `Правильных ответов ${r?.score ?? 0} из ${r?.total ?? '?'}. Нужно без ошибок.` };
+              return {
+                ok: false,
+                server: r,
+                message: `Правильных ответов ${r?.score ?? 0} из ${r?.total ?? '?'}. Нужно без ошибок.`,
+              };
             }
           } catch (e) {
             // Локальная разработка без БД: сервер не может проверить ответы,
@@ -401,7 +427,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           // После сдачи график догрузится сразу, с индикатором загрузки.
           setPendingTimeframe(timeframe);
           unlockExam();
-          return { ok: true };
+          return { ok: true, server };
         }}
       />
 

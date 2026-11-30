@@ -121,18 +121,28 @@ function TradePage({ userData, onTrade, trackEvent }) {
 
   // Сколько штук уже есть — для продажи больше этого не дадим выбрать.
   const owned = holdingQty(userData?.portfolioStocks, stock.ticker);
-  // Для покупки — сколько влезает по балансу (сервер всё равно проверит сам).
+  const lot = Math.max(1, Math.floor(Number(stock.lot) || 1));
+  // Брокер принимает только кратные лоту количества: шаг формы — лот.
+  const ownedByLot = Math.floor(owned / lot) * lot;
+  // Для покупки — сколько лотов влезает по балансу (сервер всё равно проверит).
   const affordable = Math.floor((Number(userData?.balance) || 0) / (Number(stock.price) || 1));
-  const maxQty = isSell ? owned : Math.min(500, Math.max(1, affordable));
+  const affordableByLot = Math.floor(affordable / lot) * lot;
+  const maxQty = isSell ? ownedByLot : Math.min(500, Math.max(0, affordableByLot));
+  const sellLockedReason = isSell && ownedByLot < 1
+    ? (owned > 0
+      ? `Для продажи нужно целое число лотов: 1 лот = ${lot} шт.`
+      : 'У тебя нет этих бумаг в портфеле.')
+    : '';
 
   return (
     <BuyModal
+      key={`${isSell ? 'sell' : 'buy'}:${stock.ticker}`}
       stock={stock}
       activeOutfit={userData?.activeOutfit}
       mode={isSell ? 'sell' : 'buy'}
       balance={Number(userData?.balance) || 0}
       maxQty={maxQty}
-      error={error || (isSell && owned === 0 ? 'У тебя нет этих бумаг в портфеле.' : '')}
+      error={error || sellLockedReason}
       busy={busy}
       onBack={() => navigate(-1)}
       onBuy={async (s, qty) => {
@@ -194,6 +204,9 @@ export default function App() {
   const [serverState, setServerState] = useState(null);
   // Один раз применяем снимок сервера; до этого PUT /api/state не отправляем.
   const serverStateAppliedRef = useRef(false);
+  // Тот же пользователь, что и в локальном кэше: можно сохранить его
+  // несинхронизированные главы. Для нового аккаунта merge выключен.
+  const sameUserRef = useRef(false);
 
   useEffect(() => {
     if (isDark) document.documentElement.classList.add('dark');
@@ -210,7 +223,8 @@ export default function App() {
           // Кэш IndexedDB мог остаться от другого аккаунта. Пока серверный
           // снимок этого пользователя не применён, чужой прогресс не используем.
           const cachedUser = useUserStore.getState().serverUser;
-          if (cachedUser?.id !== data.user.id) {
+          sameUserRef.current = cachedUser?.id === data.user.id;
+          if (!sameUserRef.current) {
             resetStoreAccount();
             setServerUser(data.user);
             serverStateAppliedRef.current = false;
@@ -240,7 +254,7 @@ export default function App() {
   useEffect(() => {
     if (!userData || !serverState || serverStateAppliedRef.current) return;
     serverStateAppliedRef.current = true;
-    applyServerState(serverState);
+    applyServerState(serverState, { mergeChapters: sameUserRef.current });
   }, [userData, serverState, applyServerState]);
 
   // ---- Авто-синхронизация прогресса с сервером (user_state) ----

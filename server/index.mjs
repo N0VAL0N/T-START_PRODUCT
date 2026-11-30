@@ -14,6 +14,7 @@ import { sanitizeTicker, sanitizeLots, sanitizeShares, sanitizeDirection } from 
 import { initDb, isDbAvailable } from './db.mjs';
 import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
+import { createMcpAccess } from './mcp.mjs';
 import { apiError, toHttpError } from './errors.mjs';
 import { createLimiter, createDbLimiter, clientIp } from './ratelimit.mjs';
 
@@ -48,6 +49,11 @@ const serveStatic = createStatic(root);
 
 // invest передаём как источник цен для серверных сделок (клиентскую цену не доверяем).
 const accounts = createAccounts({ config, invest });
+const mcp = createMcpAccess({
+  config,
+  getCurrentUser: (req) => accounts.currentUser(req),
+  secure: IS_SECURE,
+});
 if (!accounts.enabled) {
   console.log('[accounts] выключены (нет DATABASE_URL и/или JWT_SECRET) — фичи аккаунтов недоступны.');
 }
@@ -165,19 +171,50 @@ async function handler(req, res) {
 
   try {
     if (path === '/api/health') {
-      return send(res, 200, { ok: true, ai: !!config.AI_KEY, invest: !!config.INVEST_TOKEN, accounts: accounts.enabled, realEnabled: !!config.REAL_ACCESS_KEY });
+      return send(res, 200, {
+        ok: true,
+        ai: !!config.AI_KEY,
+        invest: !!config.INVEST_TOKEN,
+        accounts: accounts.enabled,
+        mcp: mcp.enabled,
+        mcpTransport: mcp.transportReady,
+        // Старое поле оставлено для совместимости со старыми клиентами.
+        realEnabled: mcp.enabled,
+      });
     }
 
-    // Проверка ключа для перехода в REAL-режим (реальный портфель).
+    // Статус торговой сессии MOEX (виден на всех страницах через Layout).
+    if (path === '/api/market/status') {
+      const status = await invest.getMarketStatus();
+      return send(res, 200, status);
+    }
+
+    // Legacy-путь смены режима. «real» больше не включается клиентом: он лишь
+    // проверяет код доступа и выдаёт ту же короткоживущую MCP-сессию.
     if (path === '/api/account/mode' && req.method === 'POST') {
       const body = await readBody(req);
       const mode = body?.mode;
       if (mode === 'sandbox') return send(res, 200, { ok: true, mode: 'sandbox' });
       if (mode !== 'real') return send(res, 400, { ok: false, error: 'BAD_MODE' });
-      if (!config.REAL_ACCESS_KEY) return send(res, 200, { ok: false, error: 'REAL_DISABLED', message: 'REAL-режим не настроен.' });
-      const provided = typeof body?.key === 'string' ? body.key.trim() : '';
-      if (provided && provided === config.REAL_ACCESS_KEY) return send(res, 200, { ok: true, mode: 'real' });
-      return send(res, 200, { ok: false, error: 'BAD_KEY', message: 'Неверный ключ доступа.' });
+      if (await tooMany(res, authLimiter, `mcp:${clientIp(req)}`)) return;
+      const r = await mcp.unlock(req, body?.key);
+      return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
+    }
+
+    // ---------- реальный контур MCP: доступ по коду из ENV ----------
+    if (path === '/api/mcp/status' && req.method === 'GET') {
+      const r = await mcp.status(req);
+      return send(res, r.status, r.body);
+    }
+    if (path === '/api/mcp/access' && req.method === 'POST') {
+      if (await tooMany(res, authLimiter, `mcp:${clientIp(req)}`)) return;
+      const body = await readBody(req);
+      const r = await mcp.unlock(req, body?.code);
+      return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
+    }
+    if (path === '/api/mcp/lock' && req.method === 'POST') {
+      const r = mcp.lock();
+      return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
     }
 
     // ---------- Аккаунты ----------
@@ -269,10 +306,16 @@ async function handler(req, res) {
       // новый счёт с повторным грантом. Только если записи нет — OpenSandboxAccount.
       const owned = await accounts.listOwnedAccounts(userKey);
       const savedAccountId = owned[0] || null;
-      const accountId = await invest.openSandbox(userKey, savedAccountId);
+      let accountId = await invest.openSandbox(userKey, savedAccountId);
       // Застолбляем счёт за этим ключом (включая фиксированный demo-счёт):
       // «ничей» счёт позволял любому клиенту торговать и пополнять его.
-      const claimed = await accounts.claimSandboxAccount(userKey, accountId);
+      let claimed = await accounts.claimSandboxAccount(userKey, accountId);
+      if (!claimed) {
+        // Общий TINVEST_SANDBOX_ACCOUNT_ID уже занят первым пользователем.
+        // Раньше второй получал 403 навсегда — теперь открываем персональный счёт.
+        accountId = await invest.openSandbox(userKey, null, { allowFixed: false });
+        claimed = await accounts.claimSandboxAccount(userKey, accountId);
+      }
       if (!claimed) {
         return send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Счёт уже привязан к другому пользователю.' }, extraHeaders);
       }
@@ -507,7 +550,27 @@ async function handler(req, res) {
     }
 
     if (path === '/api/mcp' && req.method === 'POST') {
-      return send(res, 501, { error: 'MCP_NOT_CONFIGURED', note: 'Реальный счёт (MCP) будет добавлен отдельным этапом.' });
+      const auth = await mcp.authorize(req);
+      if (!auth.ok) {
+        return send(res, auth.status, {
+          error: auth.code,
+          message: auth.code === 'MCP_ACCESS_REQUIRED'
+            ? 'Сначала подтверди код доступа в настройках.'
+            : 'Реальный контур MCP недоступен.',
+        });
+      }
+      if (!mcp.transportReady) {
+        return send(res, 501, {
+          error: 'MCP_TRANSPORT_NOT_CONFIGURED',
+          note: 'Код доступа принят, но транспорт MCP ещё не подключён на сервере.',
+        });
+      }
+      // Транспорт намеренно не вызывается до отдельного этапа: нельзя изображать
+      // реальную заявку, пока контур не проверен на живом счёте.
+      return send(res, 501, {
+        error: 'MCP_TRANSPORT_NOT_IMPLEMENTED',
+        note: 'MCP_URL задан, но вызовы реального контура ещё не реализованы.',
+      });
     }
 
     // Эндпоинт для свечей
