@@ -39,9 +39,9 @@ test('normalizeEconomy: старая строка без qty считается 
     balance: 900,
     portfolioStocks: [{ ticker: 'gazp', price: '123.6' }],
   });
-  assert.deepEqual(s.portfolioStocks, [{ ticker: 'GAZP', name: 'GAZP', price: 124, qty: 1 }]);
-  assert.equal(s.portfolio, 124);
-  assert.equal(s.investedTotal, 124);
+  assert.deepEqual(s.portfolioStocks, [{ ticker: 'GAZP', name: 'GAZP', price: 123.6, qty: 1 }]);
+  assert.equal(s.portfolio, 123.6);
+  assert.equal(s.investedTotal, 123.6);
 });
 
 test('normalizeEconomy: портфель = сумма price × qty, кривые тикеры отбрасываются', () => {
@@ -71,7 +71,8 @@ test('deriveOutfits: наряд выдаётся по правилу, а неи�
   assert.deepEqual(deriveOutfits({ deals: 1 }).sort(), ['default', 'trader']);
   assert.ok(deriveOutfits({ portfolio: 600 }).includes('winter'));
   assert.ok(deriveOutfits({ chaptersDone: [1, 2, 3] }).includes('smart'));
-  assert.ok(deriveOutfits({ tournamentBestPlace: 1 }).includes('champion'));
+  // «Чемпион» больше не выдаётся по клиентскому tournamentBestPlace.
+  assert.ok(!deriveOutfits({ tournamentBestPlace: 1 }).includes('champion'));
   const hacked = deriveOutfits({ unlockedOutfits: ['hacker', 'winter'] });
   assert.ok(!hacked.includes('hacker'));
   assert.ok(hacked.includes('winter'));
@@ -110,8 +111,9 @@ test('splitPatch: все серверные ключи попадают в forbi
   const { forbidden } = splitPatch({
     balance: 1, portfolio: 1, portfolioStocks: [], deals: 1, profitability: 1,
     realizedPnl: 1, investedTotal: 1, depositedTotal: 1, unlockedOutfits: [], sandboxAccountId: 'x',
+    examPassed: true, accountMode: 'real', cardMask: '•••• 4242', tournamentBestPlace: 1,
   });
-  assert.equal(forbidden.length, 10);
+  assert.equal(forbidden.length, 14);
 });
 
 test('splitPatch: аналитика обрезается до лимита, мусор отбрасывается', () => {
@@ -147,7 +149,7 @@ test('pickEconomy: отдаёт только экономический срез
     'balance', 'deals', 'depositedTotal', 'investedTotal', 'portfolio',
     'portfolioStocks', 'profitability', 'realizedPnl', 'unlockedOutfits',
   ]);
-  assert.equal(eco.balance, 1235);
+  assert.equal(eco.balance, 1234.6);
   assert.equal(eco.portfolio, 200);
   assert.equal(eco.depositedTotal, 3000);
   assert.equal(eco.portfolioStocks[0].qty, 2);
@@ -164,12 +166,12 @@ test('normalizeEconomy: доходность считается от попол�
   assert.equal(normalizeEconomy({ realizedPnl: 100, investedTotal: 500, depositedTotal: -5 }).profitability, 20);
 });
 
-test('экзамен по акции: examPassed принимается только как true', () => {
-  assert.equal(splitPatch({ examPassed: true }).allowed.examPassed, true);
-  assert.equal(splitPatch({ examPassed: 'yes' }).allowed.examPassed, false);
-  assert.equal(splitPatch({ examPassed: 1 }).allowed.examPassed, false);
-  // Экономику через examPassed не подделать — поле не входит в серверные ключи.
-  assert.deepEqual(splitPatch({ examPassed: true, balance: 999999 }).forbidden, ['balance']);
+test('экзамен по акции: examPassed нельзя прислать клиентом', () => {
+  // Флаг ставит только POST /api/exam/submit после проверки ответов.
+  assert.deepEqual(splitPatch({ examPassed: true }).allowed, {});
+  assert.deepEqual(splitPatch({ examPassed: true }).forbidden, ['examPassed']);
+  // Экономику через examPassed не подделать — поле не входит в клиентские ключи.
+  assert.deepEqual(splitPatch({ examPassed: true, balance: 999999 }).forbidden, ['examPassed', 'balance']);
 });
 
 test('normalizeEconomy: прогресс (экзамен, квест) переживает нормализацию', () => {

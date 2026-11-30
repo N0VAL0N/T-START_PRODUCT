@@ -15,6 +15,7 @@ export default function StockExam({ open, onClose, onPass }) {
   const [answers, setAnswers] = useState([]);
   const [finished, setFinished] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   if (!open) return null;
 
@@ -33,6 +34,7 @@ export default function StockExam({ open, onClose, onPass }) {
     setAnswers([]);
     setFinished(false);
     setSaving(false);
+    setSaveError('');
   };
 
   const choose = (idx) => {
@@ -48,12 +50,20 @@ export default function StockExam({ open, onClose, onPass }) {
     else setFinished(true);
   };
 
-  const finish = () => {
+  const finish = async () => {
     setSaving(true);
+    setSaveError('');
     try {
-      onPass?.();
-    } finally {
+      const res = await onPass?.(answers);
+      if (res && res.ok === false) {
+        setSaveError(res.message || 'Сервер не подтвердил экзамен. Попробуй ещё раз.');
+        return;
+      }
       close();
+    } catch (e) {
+      setSaveError(e?.message || 'Не удалось сохранить результат экзамена.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -138,6 +148,9 @@ export default function StockExam({ open, onClose, onPass }) {
               <p className="text-sm text-gray-500 mb-5">
                 Правильных ответов: {score} из {total}. Все блоки карточки и кнопки торговли открыты.
               </p>
+              {saveError && (
+                <p className="text-xs text-red-500 mb-3">{saveError}</p>
+              )}
               <button
                 onClick={finish}
                 disabled={saving}

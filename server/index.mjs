@@ -54,19 +54,29 @@ if (!accounts.enabled) {
 
 // --- Защита от флуда/перебора ---
 // Логин/регистрация: 10 попыток в минуту с одного IP (перебор пароля).
-const authLimiter = createLimiter({ windowMs: 60_000, max: 10 });
+// С БД окно общее для инстансов; без БД — память процесса.
+const authLimiter = isDbAvailable()
+  ? createDbLimiter({ windowMs: 60_000, max: 10 })
+  : createLimiter({ windowMs: 60_000, max: 10 });
 // ИИ-чат: 20 сообщений в минуту (платный ключ + внешние квоты).
 const chatLimiter = createLimiter({ windowMs: 60_000, max: 20 });
 // Деньги: сделки/пополнения/заявки — 30 операций в минуту на владельца.
-// С БД окно общее для инстансов, без БД — память процесса.
+// При сбое БД fail-closed: иначе каждый инстанс считал бы свои 30.
 const moneyLimiter = isDbAvailable()
-  ? createDbLimiter({ windowMs: 60_000, max: 30 })
+  ? createDbLimiter({ windowMs: 60_000, max: 30, failClosed: true })
   : createLimiter({ windowMs: 60_000, max: 30 });
 
 /** true — запрос отклонён (ответ уже отправлен). */
 async function tooMany(res, limiter, key) {
   const r = await limiter.hit(key);
   if (r.ok) return false;
+  if (r.unavailable) {
+    send(res, 503, {
+      error: 'RATE_LIMIT_UNAVAILABLE',
+      message: 'Лимит операций временно недоступен. Повтори через минуту.',
+    }, { 'Retry-After': String(r.retryAfter || 60) });
+    return true;
+  }
   send(res, 429, {
     error: 'RATE_LIMITED',
     message: `Слишком много запросов. Повтори через ${r.retryAfter} с.`,
@@ -111,14 +121,11 @@ function readBody(req, limit = MAX_BODY_BYTES) {
   });
 }
 
-/** Общий демо-счёт из env не принадлежит никому конкретному — его не «застолбляем». */
-function isSharedAccount(accountId) {
-  return Boolean(invest.fixedAccountId) && accountId === invest.fixedAccountId;
-}
-
 /**
  * Проверка владения счётом песочницы (защита от IDOR).
  * Возвращает ключ пользователя или null (ответ уже отправлен).
+ * Даже «общий» счёт из env должен быть застолблён за конкретным ключом:
+ * иначе любой клиент, узнав accountId, торгует и пополняет его.
  */
 async function requireAccountOwner(req, res, accountId) {
   const key = await getUserKey(req);
@@ -130,7 +137,6 @@ async function requireAccountOwner(req, res, accountId) {
     send(res, 400, { error: 'NO_ACCOUNT', message: 'Не передан accountId.' });
     return null;
   }
-  if (isSharedAccount(accountId)) return key;
   const owned = await accounts.ownsSandboxAccount(key, accountId);
   if (!owned) {
     send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Этот счёт недоступен.' });
@@ -202,6 +208,8 @@ async function handler(req, res) {
     }
 
     if (path === '/api/auth/logout' && req.method === 'POST') {
+      // Увеличиваем token_version: украденная до выхода cookie больше не проходит.
+      await accounts.logout(req);
       const cookie = buildClearCookie({ secure: IS_SECURE });
       return send(res, 200, { ok: true }, { 'Set-Cookie': cookie });
     }
@@ -215,6 +223,13 @@ async function handler(req, res) {
     if (path === '/api/state' && req.method === 'PUT') {
       const body = await readBody(req);
       const r = await accounts.updateState(req, body);
+      return send(res, r.status, r.body);
+    }
+
+    // Сдача экзамена: ответы проверяет сервер, клиент не может «нарисовать» флаг.
+    if (path === '/api/exam/submit' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = await accounts.submitExam(req, body?.answers);
       return send(res, r.status, r.body);
     }
 
@@ -250,13 +265,16 @@ async function handler(req, res) {
         const secure = IS_SECURE ? '; Secure' : '';
         extraHeaders = { 'Set-Cookie': `tstart_cid=${cid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 365}${secure}` };
       }
-      const accountId = await invest.openSandbox(userKey);
-      // Застолбляем счёт за этим ключом: дальше пользоваться им сможет только он.
-      if (!isSharedAccount(accountId)) {
-        const claimed = await accounts.claimSandboxAccount(userKey, accountId);
-        if (!claimed) {
-          return send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Счёт уже привязан к другому пользователю.' }, extraHeaders);
-        }
+      // Сначала возвращаем уже сохранённый счёт: cold start не должен создавать
+      // новый счёт с повторным грантом. Только если записи нет — OpenSandboxAccount.
+      const owned = await accounts.listOwnedAccounts(userKey);
+      const savedAccountId = owned[0] || null;
+      const accountId = await invest.openSandbox(userKey, savedAccountId);
+      // Застолбляем счёт за этим ключом (включая фиксированный demo-счёт):
+      // «ничей» счёт позволял любому клиенту торговать и пополнять его.
+      const claimed = await accounts.claimSandboxAccount(userKey, accountId);
+      if (!claimed) {
+        return send(res, 403, { error: 'ACCOUNT_NOT_OWNED', message: 'Счёт уже привязан к другому пользователю.' }, extraHeaders);
       }
       // Для залогиненного профиля дополнительно запоминаем счёт в его состоянии.
       const me = await accounts.currentUser(req);
@@ -271,7 +289,7 @@ async function handler(req, res) {
       const brokerAccounts = await invest.listSandboxAccounts();
       const list = (Array.isArray(brokerAccounts) ? brokerAccounts : []).filter((a) => {
         const id = typeof a === 'string' ? a : (a?.id || a?.accountId);
-        return Boolean(id) && (isSharedAccount(id) || owned.has(id));
+        return Boolean(id) && owned.has(id);
       });
       return send(res, 200, { accounts: list });
     }
@@ -293,12 +311,29 @@ async function handler(req, res) {
       return send(res, 200, { quotes });
     }
 
+    // Риск отдельно от цены: 90 дней свечей на тикер не должны блокировать каталог.
+    if (path === '/api/risk' || path === '/api/invest/risk') {
+      const param = url.searchParams.get('tickers') || '';
+      const tickers = param.split(',').map(t => t.trim().toUpperCase())
+        .filter(t => /^[A-Z]{1,10}$/.test(t)).slice(0, 12);
+      const risks = await Promise.all(tickers.map(async (ticker) => {
+        try {
+          return { ticker, ...(await invest.getRisk(ticker)) };
+        } catch {
+          return { ticker, riskLevel: null, volatility: null, maxDrawdown: null, riskNote: 'оценка недоступна' };
+        }
+      }));
+      return send(res, 200, { risks });
+    }
+
     if (path === '/api/ai/chat' && req.method === 'POST') {
       if (await tooMany(res, chatLimiter, `chat:${clientIp(req)}`)) return;
       const body = await readBody(req);
       // ownerKey — чтобы подготовленная в чате заявка принадлежала этому клиенту.
       const ownerKey = await getUserKey(req);
-      const result = await ai.handleChat({ ...body, history: sanitizeHistory(body?.history), ownerKey });
+      // Заявку из чата можно готовить только после серверного экзамена.
+      const allowOrders = accounts.enabled ? await accounts.hasExamPassed(req) : true;
+      const result = await ai.handleChat({ ...body, history: sanitizeHistory(body?.history), ownerKey, allowOrders });
       return send(res, 200, result);
     }
 
@@ -309,8 +344,9 @@ async function handler(req, res) {
       if (!key) return;
       // Денежная ручка: тот же лимитер, что у сделок/пополнений (ключ — владелец счёта).
       if (await tooMany(res, moneyLimiter, `money:${key}`)) return;
-      const r = await invest.sandboxPayIn(accountId, rub);
-      return send(res, 200, r);
+      // Сумма и дневной потолок проверяются в журнале sandbox_payins, а не в памяти.
+      const r = await accounts.applySandboxPayIn(req, key, { accountId, rub });
+      return send(res, r.status, r.body);
     }
 
     if (path === '/api/deposit/limit') {
@@ -378,6 +414,9 @@ async function handler(req, res) {
     if (path === '/api/invest/order' && req.method === 'POST') {
       if (await tooMany(res, moneyLimiter, await moneyLimitKey(req))) return;
       const body = await readBody(req);
+      if (accounts.enabled && !(await accounts.hasExamPassed(req))) {
+        return send(res, 403, { executed: false, error: 'EXAM_REQUIRED', message: 'Сначала сдай экзамен по акции в карточке бумаги.' });
+      }
       let ticker, lots, direction, qty = null;
       try {
         ticker = sanitizeTicker(body.ticker);
@@ -414,6 +453,11 @@ async function handler(req, res) {
       const { accountId, orderId } = await readBody(req);
       const key = await requireAccountOwner(req, res, accountId);
       if (!key) return;
+      // Подтверждение тоже денежная операция: входит в общее окно 30/мин.
+      if (await tooMany(res, moneyLimiter, `money:${key}`)) return;
+      if (accounts.enabled && !(await accounts.hasExamPassed(req))) {
+        return send(res, 403, { executed: false, error: 'EXAM_REQUIRED', message: 'Сначала сдай экзамен по акции в карточке бумаги.' });
+      }
       try {
         const result = await orders.confirmOrder(accountId, orderId, key);
         return send(res, 200, result);

@@ -16,8 +16,10 @@ import { sanitizeTicker } from './validators.mjs';
 import {
   START_BALANCE, MAX_SHARES_PER_TRADE, QUEST_REWARD,
   normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch, applyTradeToState,
-  sellExecutionPrice,
+  sellExecutionPrice, roundMoney,
 } from './state.mjs';
+import { moscowDayKey } from './day.mjs';
+import { scoreExam, STOCK_EXAM } from './exam.mjs';
 
 // В dev отдаём клиенту текст ошибки, в проде — только машинный код (без утечек).
 const IS_DEV = process.env.NODE_ENV !== 'production';
@@ -33,7 +35,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       if (!invest) return 0;
       try {
         const q = await invest.getQuote(ticker);
-        return Math.round(Number(q?.price ?? q?.priceExact) || 0);
+        return roundMoney(Number(q?.priceExact ?? q?.price) || 0);
       } catch { return 0; }
     };
   // Человеческое имя бумаги для новой позиции портфеля (для UI). Цена берётся из resolvePrice.
@@ -58,6 +60,16 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!token) return null;
     const payload = verifyToken(token, secret);
     if (!payload?.uid) return null;
+    // token_version отзывает уже выданные cookie после выхода. Без этой проверки
+    // скопированная cookie жила бы все 30 дней, даже после «Выйти».
+    try {
+      await ensureSchema();
+      const res = await query('SELECT token_version FROM users WHERE id = $1', [payload.uid]);
+      const row = res.rows[0];
+      if (!row || Number(payload.ver) !== Number(row.token_version)) return null;
+    } catch {
+      return null;
+    }
     return { id: payload.uid, username: payload.username };
   }
 
@@ -77,7 +89,16 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
 
     const id = randomUUID();
     const passHash = await hashPassword(password);
-    await query('INSERT INTO users (id, username, pass_hash) VALUES ($1, $2, $3)', [id, v.username, passHash]);
+    try {
+      await query('INSERT INTO users (id, username, pass_hash) VALUES ($1, $2, $3)', [id, v.username, passHash]);
+    } catch (e) {
+      // Гонка двух регистраций: UNIQUE (в т.ч. lower(username)) должен давать
+      // понятный 409, а не 500 INTERNAL_ERROR.
+      if (e?.code === '23505') {
+        return { status: 409, body: { error: 'USERNAME_TAKEN', message: 'Этот логин уже занят.' } };
+      }
+      throw e;
+    }
     // Сразу создаём «начинку», привязанную к пользователю (1:1 по user_id), чтобы
     // прогресс всегда было куда писать, а стартовый капитал был одинаковым у всех.
     // depositedTotal — база доходности: стартовый капитал считаем первым «пополнением»,
@@ -86,7 +107,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       `INSERT INTO user_state (user_id, data) VALUES ($1, $2::jsonb) ON CONFLICT (user_id) DO NOTHING`,
       [id, JSON.stringify({ balance: START_BALANCE, depositedTotal: START_BALANCE })],
     );
-    return { status: 200, body: { user: { id, username: v.username } }, setSession: { uid: id, username: v.username } };
+    return { status: 200, body: { user: { id, username: v.username } }, setSession: { uid: id, username: v.username, ver: 0 } };
   }
 
   async function login({ username, password }) {
@@ -95,14 +116,28 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!u || !password) return { status: 400, body: { error: 'BAD_CREDENTIALS', message: 'Введите логин и пароль.' } };
     await ensureSchema();
 
-    const res = await query('SELECT id, username, pass_hash FROM users WHERE lower(username) = lower($1)', [u]);
+    const res = await query('SELECT id, username, pass_hash, token_version FROM users WHERE lower(username) = lower($1)', [u]);
     const row = res.rows[0];
     // verifyPassword асинхронный (scrypt в пуле потоков) — не блокируем event loop.
     const ok = row ? await verifyPassword(password, row.pass_hash) : false;
     if (!row || !ok) {
       return { status: 401, body: { error: 'INVALID_LOGIN', message: 'Неверный логин или пароль.' } };
     }
-    return { status: 200, body: { user: { id: row.id, username: row.username } }, setSession: { uid: row.id, username: row.username } };
+    return {
+      status: 200,
+      body: { user: { id: row.id, username: row.username } },
+      setSession: { uid: row.id, username: row.username, ver: Number(row.token_version) || 0 },
+    };
+  }
+
+  /** Выход: увеличиваем token_version, чтобы старые cookie перестали работать. */
+  async function logout(req) {
+    const user = await currentUser(req);
+    if (!user) return { status: 200, body: { ok: true } };
+    try {
+      await query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [user.id]);
+    } catch { /* cookie всё равно очистит вызывающий код */ }
+    return { status: 200, body: { ok: true } };
   }
 
 
@@ -123,13 +158,23 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       'SELECT COALESCE(SUM(amount), 0)::int AS total FROM deposits WHERE user_id = $1',
       [user.id],
     );
-    const deposited = START_BALANCE + Number(dep.rows[0]?.total || 0);
-    if (deposited > state.depositedTotal) {
-      const upd = await query(
-        `UPDATE user_state SET data = data || $2::jsonb, updated_at = now()
-         WHERE user_id = $1 RETURNING data, updated_at`,
-        [user.id, JSON.stringify({ depositedTotal: deposited })],
-      );
+    const deposited = roundMoney(START_BALANCE + Number(dep.rows[0]?.total || 0));
+    // Атомарный GREATEST: параллельное пополнение не может быть затёрто
+    // меньшим значением, посчитанным на старом снимке.
+    const upd = await query(
+      `UPDATE user_state
+          SET data = jsonb_set(
+                data,
+                '{depositedTotal}',
+                to_jsonb(GREATEST(COALESCE((data->>'depositedTotal')::numeric, 0), $2::numeric))
+              ),
+              updated_at = now()
+        WHERE user_id = $1
+          AND COALESCE((data->>'depositedTotal')::numeric, 0) < $2::numeric
+        RETURNING data, updated_at`,
+      [user.id, deposited],
+    );
+    if (upd.rows[0]) {
       state = normalizeEconomy(upd.rows[0].data);
       updatedAt = upd.rows[0].updated_at;
     }
@@ -265,6 +310,17 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
   }
 
   // ---------- сделки ----------
+  // Экзамен — серверное условие торговли: клиентский флаг больше не принимается,
+  // поэтому и /api/trade, и брокерские заявки проверяют одно поле в user_state.
+  async function hasExamPassed(req) {
+    if (!enabled) return true; // локальная разработка без БД
+    const user = await currentUser(req);
+    if (!user) return false;
+    await ensureSchema();
+    const res = await query('SELECT data FROM user_state WHERE user_id = $1', [user.id]);
+    return res.rows[0]?.data?.examPassed === true;
+  }
+
   // clientOrderId — ключ идемпотентности от клиента. Повтор с тем же ключом
   // возвращает уже исполненную сделку и НЕ меняет деньги второй раз
   // (двойной клик, ретрай после таймаута, повторная отправка формы).
@@ -277,6 +333,9 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!enabled) return disabled();
     const user = await currentUser(req);
     if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы совершать сделки.' } };
+    if (!(await hasExamPassed(req))) {
+      return { status: 403, body: { error: 'EXAM_REQUIRED', message: 'Сначала сдай экзамен по акции в карточке бумаги.' } };
+    }
 
     let t;
     try { t = sanitizeTicker(ticker); } catch { return { status: 400, body: { error: 'BAD_TICKER', message: 'Неизвестный тикер.' } }; }
@@ -288,7 +347,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!s) return { status: 400, body: { error: 'BAD_SIDE', message: 'side: buy или sell.' } };
     const orderKey = sanitizeOrderId(clientOrderId);
 
-    const marketPrice = Math.round(Number(await resolvePrice(t)) || 0);
+    const marketPrice = roundMoney(Number(await resolvePrice(t)) || 0);
     if (marketPrice <= 0) {
       return { status: 409, body: { error: 'NO_PRICE', message: `Нет актуальной цены по ${t}. Попробуй позже.` } };
     }
@@ -314,6 +373,11 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
           );
           if (prev.rows.length) {
             const row = prev.rows[0];
+            // Ключ идемпотентности действует только для того же тела сделки.
+            // Иначе повтор с другим тикером/стороной возвращал бы чужой результат.
+            if (row.ticker !== t || row.side !== s || Number(row.qty) !== q) {
+              throw apiError('CLIENT_ORDER_CONFLICT', 'Этот clientOrderId уже использован для другой сделки.', 409);
+            }
             return {
               replayed: true,
               state: normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE }),
@@ -329,11 +393,16 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         });
         await writeState(client, user.id, next);
         // Журнал: даже без ключа храним историю (NULL допускает множество строк).
-        await client.query(
+        // ON CONFLICT закрывает гонку двух одинаковых запросов: второй не получает
+        // 500, а уходит в ветку replay ниже.
+        const ins = await client.query(
           `INSERT INTO trades (user_id, client_order_id, ticker, name, side, qty, price)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (user_id, client_order_id) DO NOTHING
+           RETURNING id`,
           [user.id, orderKey, t, stockName, s, q, price],
         );
+        if (!ins.rows.length) throw apiError('TRADE_REPLAY_RACE', 'Сделка уже записана параллельным запросом.', 409);
         return { replayed: false, state: next, trade: { ticker: t, side: s, qty: q, price } };
       });
 
@@ -348,6 +417,29 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         },
       };
     } catch (e) {
+      // Гонка: первый запрос уже закоммитил сделку, второй получил конфликт.
+      // Возвращаем сохранённый результат вместо 500.
+      if (orderKey && (e?.code === 'TRADE_REPLAY_RACE' || e?.code === '23505')) {
+        try {
+          const [prev, cur] = await Promise.all([
+            query('SELECT ticker, side, qty, price FROM trades WHERE user_id = $1 AND client_order_id = $2', [user.id, orderKey]),
+            query('SELECT data FROM user_state WHERE user_id = $1', [user.id]),
+          ]);
+          const row = prev.rows[0];
+          if (row) {
+            const state = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
+            return {
+              status: 200,
+              body: {
+                ok: true,
+                ticker: row.ticker, qty: row.qty, side: row.side, price: row.price,
+                replayed: true, clientOrderId: orderKey,
+                economy: pickEconomy(state), state,
+              },
+            };
+          }
+        } catch { /* ниже вернём исходную ошибку */ }
+      }
       const { status, body } = toHttpError(e, { isDev: IS_DEV });
       return { status, body: { ...body, economy: null } };
     }
@@ -380,7 +472,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       `SELECT COUNT(*)::int AS count,
               COUNT(*) FILTER (WHERE side = 'buy')::int AS buys,
               COUNT(*) FILTER (WHERE side = 'sell')::int AS sells,
-              COALESCE(SUM(price::bigint * qty), 0)::bigint AS turnover
+              COALESCE(SUM(price * qty), 0)::numeric AS turnover
          FROM trades
         WHERE user_id = $1`,
       [user.id],
@@ -394,7 +486,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       side: r.side,
       qty: Number(r.qty) || 0,
       price: Number(r.price) || 0,
-      total: (Number(r.price) || 0) * (Number(r.qty) || 0),
+      total: roundMoney((Number(r.price) || 0) * (Number(r.qty) || 0)),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
     }));
 
@@ -422,9 +514,10 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     const user = await currentUser(req);
     if (!user) return { status: 200, body: empty };
     await ensureSchema();
+    const today = moscowDayKey();
     const res = await query(
-      `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
-      [user.id],
+      `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = $2::date`,
+      [user.id, today],
     );
     // Приветственный бонус за первый урок — одноразовый: отметка живёт в user_state (клиенту недоступна).
     const us = await query('SELECT data FROM user_state WHERE user_id = $1', [user.id]);
@@ -465,10 +558,10 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
           });
         }
         const sums = await client.query(
-          `SELECT COALESCE(SUM(amount) FILTER (WHERE day = CURRENT_DATE), 0)::int AS today,
+          `SELECT COALESCE(SUM(amount) FILTER (WHERE day = $2::date), 0)::int AS today,
                   COALESCE(SUM(amount), 0)::int AS total
              FROM deposits WHERE user_id = $1`,
-          [user.id],
+          [user.id, moscowDayKey()],
         );
         const used = Number(sums.rows[0]?.today || 0);
         const allTime = Number(sums.rows[0]?.total || 0);
@@ -478,14 +571,14 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
             body: { limit: depositLimit, used, remaining: left, amount: value },
           });
         }
-        await client.query('INSERT INTO deposits (user_id, amount) VALUES ($1, $2)', [user.id, value]);
-        data.balance += value;
+        await client.query('INSERT INTO deposits (user_id, amount, day) VALUES ($1, $2, $3::date)', [user.id, value, moscowDayKey()]);
+        data.balance = roundMoney(data.balance + value);
         // База доходности = стартовый капитал + все пополнения (награда тоже пишется
         // в deposits), поэтому сделки её не меняют и прибыль не «обнуляется».
-        data.depositedTotal = Math.max(
+        data.depositedTotal = roundMoney(Math.max(
           Number(data.depositedTotal) || 0,
           START_BALANCE + allTime,
-        ) + value;
+        ) + value);
         if (isQuest) data.questClaimed = new Date().toISOString();
         const next = normalizeEconomy(data);
         await writeState(client, user.id, next);
@@ -505,14 +598,125 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     }
   }
 
+  // ---------- экзамен ----------
+  // Клиент больше не может прислать examPassed в PUT /api/state. Факт сдачи
+  // подтверждает только сервер, сверив ответы с STOCK_EXAM.
+  async function submitExam(req, answers) {
+    if (!enabled) return disabled();
+    const user = await currentUser(req);
+    if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы сдать экзамен.' } };
+    if (!Array.isArray(answers) || answers.length !== STOCK_EXAM.length) {
+      return { status: 400, body: { error: 'BAD_ANSWERS', message: 'Нужно ответить на все вопросы.' } };
+    }
+    const result = scoreExam(answers);
+    if (result.passed) {
+      await ensureSchema();
+      await query(
+        `INSERT INTO user_state (user_id, data, updated_at)
+         VALUES ($1, jsonb_build_object('examPassed', true), now())
+         ON CONFLICT (user_id)
+         DO UPDATE SET data = user_state.data || jsonb_build_object('examPassed', true), updated_at = now()`,
+        [user.id],
+      );
+    }
+    return {
+      status: 200,
+      body: { ok: true, passed: result.passed, score: result.score, total: result.total, passScore: result.passScore },
+    };
+  }
+
+  // ---------- пополнение брокерской песочницы ----------
+  // Публичный payin раньше принимал любую сумму. Теперь это тот же денежный
+  // потолок, что у /api/deposit: не больше DEPOSIT_DAILY_LIMIT в сутки (МСК).
+  const payInUsage = new Map();
+
+  async function applySandboxPayIn(req, userKey, { accountId, rub }) {
+    const amount = Math.round(Number(rub));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { status: 400, body: { ok: false, error: 'BAD_AMOUNT', message: 'Сумма должна быть больше нуля.' } };
+    }
+    if (amount > depositLimit) {
+      return {
+        status: 429,
+        body: {
+          ok: false, error: 'DEPOSIT_LIMIT_EXCEEDED',
+          message: `Максимум ${depositLimit} ₽ в день.`,
+          limit: depositLimit, used: 0, remaining: depositLimit,
+        },
+      };
+    }
+    const key = String(userKey || 'anon');
+    const today = moscowDayKey();
+    const checkLimit = (used) => {
+      const left = Math.max(0, depositLimit - used);
+      if (amount > left) {
+        return {
+          status: 429,
+          body: {
+            ok: false, error: 'DEPOSIT_LIMIT_EXCEEDED',
+            message: `Дневной лимит пополнений (${depositLimit} ₽) исчерпан. Доступно сегодня: ${left} ₽.`,
+            limit: depositLimit, used, remaining: left,
+          },
+        };
+      }
+      return null;
+    };
+
+    if (!enabled) {
+      const rec = payInUsage.get(key);
+      const used = rec && rec.day === today ? rec.used : 0;
+      const denied = checkLimit(used);
+      if (denied) return denied;
+      if (!invest) return { status: 503, body: { ok: false, error: 'ACCOUNTS_DISABLED', message: 'Песочница недоступна.' } };
+      try {
+        await invest.sandboxPayIn(accountId, amount);
+      } catch (e) {
+        return { status: 502, body: { ok: false, error: 'UPSTREAM_ERROR', message: e.message } };
+      }
+      payInUsage.set(key, { day: today, used: used + amount });
+      return { status: 200, body: { ok: true, amount, limit: depositLimit, used: used + amount, remaining: Math.max(0, depositLimit - used - amount) } };
+    }
+
+    if (!invest) return { status: 503, body: { ok: false, error: 'ACCOUNTS_DISABLED', message: 'Песочница недоступна.' } };
+    await ensureSchema();
+    try {
+      // Сначала резервируем сумму в журнале, затем дергаем брокера. При ошибке
+      // транзакция откатывается — лимит не «съедается» неудачным payin.
+      const out = await withTransaction(async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`payin:${key}`]);
+        const sum = await client.query(
+          'SELECT COALESCE(SUM(amount), 0)::int AS used FROM sandbox_payins WHERE user_key = $1 AND day = $2::date',
+          [key, today],
+        );
+        const used = Number(sum.rows[0]?.used || 0);
+        const denied = checkLimit(used);
+        if (denied) throw apiError('DEPOSIT_LIMIT_EXCEEDED', denied.body.message, 429, { body: denied.body });
+        await client.query('INSERT INTO sandbox_payins (user_key, account_id, amount, day) VALUES ($1, $2, $3, $4::date)', [key, accountId, amount, today]);
+        await invest.sandboxPayIn(accountId, amount);
+        return { used: used + amount };
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true, amount, limit: depositLimit, used: out.used,
+          remaining: Math.max(0, depositLimit - out.used),
+        },
+      };
+    } catch (e) {
+      const { status, body } = toHttpError(e, { isDev: IS_DEV });
+      return { status, body: { ok: false, ...body } };
+    }
+  }
+
   function issueToken(session) {
     return signToken(session, secret);
   }
 
   return {
-    enabled, register, login, getMe, updateState, currentUser, issueToken,
+    enabled, register, login, logout, getMe, updateState, currentUser, issueToken,
     claimSandboxAccount, ownsSandboxAccount, listOwnedAccounts, bindSandboxAccount,
-    applyTrade, listTrades, applyDeposit, depositStatus,
+    applyTrade, listTrades, applyDeposit, depositStatus, submitExam, applySandboxPayIn,
+    hasExamPassed,
     // обратная совместимость: sanitizeState теперь = санитайзер клиентских полей
     sanitizeState: sanitizeClientPatch,
   };

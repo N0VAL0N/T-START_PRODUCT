@@ -29,6 +29,8 @@ function toOrder(row) {
     createdAt: row.created_at ? new Date(row.created_at).getTime() : null,
     queuedAt: row.queued_at ? new Date(row.queued_at).getTime() : null,
     brokerOrderId: row.broker_order_id || null,
+    brokerRequestId: row.broker_request_id || null,
+    executingAt: row.executing_at ? new Date(row.executing_at).getTime() : null,
   };
 }
 
@@ -39,7 +41,9 @@ const COLUMNS = {
   accountId: 'account_id',
   ownerKey: 'user_key',
   brokerOrderId: 'broker_order_id',
+  brokerRequestId: 'broker_request_id',
   queuedAt: 'queued_at',
+  executingAt: 'executing_at',
 };
 
 function buildSet(patch, firstParam = 1) {
@@ -49,7 +53,7 @@ function buildSet(patch, firstParam = 1) {
   for (const [key, column] of Object.entries(COLUMNS)) {
     if (patch[key] === undefined) continue;
     sets.push(`${column} = $${i++}`);
-    values.push(key === 'queuedAt' ? new Date(patch[key]) : patch[key]);
+    values.push((key === 'queuedAt' || key === 'executingAt') ? new Date(patch[key]) : patch[key]);
   }
   return { sets, values };
 }
@@ -59,7 +63,7 @@ export function createMemoryOrderStore() {
 
   return {
     async save(order) {
-      rows.set(order.id, { ...order });
+      rows.set(order.id, { ...order, updatedAt: Date.now() });
       return { ...order };
     },
     async get(id) {
@@ -69,14 +73,14 @@ export function createMemoryOrderStore() {
     async update(id, patch) {
       const row = rows.get(id);
       if (!row) return null;
-      const next = { ...row, ...patch };
+      const next = { ...row, ...patch, updatedAt: Date.now() };
       rows.set(id, next);
       return { ...next };
     },
     async claim(id, fromStatus, patch) {
       const row = rows.get(id);
       if (!row || row.status !== fromStatus) return null;
-      const next = { ...row, ...patch };
+      const next = { ...row, ...patch, updatedAt: Date.now() };
       rows.set(id, next);
       return { ...next };
     },
@@ -94,6 +98,15 @@ export function createMemoryOrderStore() {
         queued: active.filter((o) => o.status === 'QUEUED'),
       };
     },
+    // QUEUED + зависшие EXECUTING: при повторе уходит тот же brokerRequestId.
+    async listRecoverable(ownerKey = null, staleMs = 120_000) {
+      const cut = Date.now() - staleMs;
+      return [...rows.values()]
+        .filter((o) => !ownerKey || o.ownerKey === ownerKey)
+        .filter((o) => o.status === 'QUEUED' || (o.status === 'EXECUTING' && (o.updatedAt || 0) <= cut))
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+        .map((o) => ({ ...o }));
+    },
   };
 }
 
@@ -109,8 +122,9 @@ export function createDbOrderStore() {
       const { rows } = await query(
         `INSERT INTO orders
            (id, user_key, ticker, instrument_id, lot, lots, quantity, direction,
-            price, est_cost, status, account_id, broker_order_id, created_at, queued_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+            price, est_cost, status, account_id, broker_order_id, broker_request_id,
+            created_at, queued_at, executing_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          RETURNING *`,
         [
           order.id,
@@ -126,8 +140,10 @@ export function createDbOrderStore() {
           order.status,
           order.accountId || null,
           order.brokerOrderId || null,
+          order.brokerRequestId || null,
           new Date(order.createdAt || Date.now()),
           order.queuedAt ? new Date(order.queuedAt) : null,
+          order.executingAt ? new Date(order.executingAt) : null,
         ],
       );
       return toOrder(rows[0]);
@@ -186,6 +202,21 @@ export function createDbOrderStore() {
         pending: active.filter((o) => o.status === 'PENDING_CONFIRM'),
         queued: active.filter((o) => o.status === 'QUEUED'),
       };
+    },
+
+    // QUEUED + зависшие EXECUTING: повтор с тем же broker_request_id безопасен
+    // даже если прошлый ответ брокера потерялся.
+    async listRecoverable(ownerKey = null, staleMs = 120_000) {
+      await ready();
+      const { rows } = await query(
+        `SELECT * FROM orders
+          WHERE (status = 'QUEUED'
+                 OR (status = 'EXECUTING' AND updated_at <= now() - ($2::int * interval '1 millisecond')))
+            AND ($1::text IS NULL OR user_key = $1)
+          ORDER BY created_at ASC`,
+        [ownerKey, staleMs],
+      );
+      return rows.map(toOrder);
     },
   };
 }

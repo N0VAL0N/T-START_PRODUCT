@@ -15,9 +15,11 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { get, set, del } from 'idb-keyval';
 import { initialOutfits, computeUnlocked } from '../data/outfits';
+import { moscowDayKey } from '../utils/day';
 
 const ANALYTICS_LIMIT = 50;
 const STORAGE_KEY = 't-start-data';
+const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
 // Экономические поля: их считает ТОЛЬКО сервер. Клиент хранит их как кэш и НЕ
 // отправляет обратно в PUT /api/state — сервер ответит 403 FORBIDDEN_FIELD.
@@ -137,10 +139,10 @@ export const useUserStore = create(
       )),
       touchStreak: () => set((s) => {
         if (!s.userData) return s;
-        const today = new Date().toISOString().slice(0, 10);
+        const today = moscowDayKey();
         const last = s.userData.lastStreakDate;
         if (last === today) return s;
-        const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        const yesterday = moscowDayKey(new Date(Date.now() - 86400000));
         const nextStreak = last === yesterday ? (Number(s.userData.daysStreak) || 0) + 1 : 1;
         return { userData: { ...s.userData, daysStreak: nextStreak, lastStreakDate: today } };
       }),
@@ -216,8 +218,8 @@ export const useUserStore = create(
         set((s) => {
           if (!s.userData) return s;
           const count = Math.max(1, Math.floor(Number(qty) || 1));
-          const unit = Math.max(0, Number(unitPrice) || 0);
-          const cost = unit * count;
+          const unit = Math.max(0, roundMoney(unitPrice));
+          const cost = roundMoney(unit * count);
           const balance = Number(s.userData.balance) || 0;
           if (balance < cost) return s;
           const list = Array.isArray(s.userData.portfolioStocks)
@@ -228,18 +230,18 @@ export const useUserStore = create(
             const row = list[idx];
             const have = Math.max(1, Math.floor(Number(row.qty) || 1));
             const total = have + count;
-            row.price = Math.round(((Number(row.price) || 0) * have + cost) / total);
+            row.price = roundMoney(((Number(row.price) || 0) * have + cost) / total);
             row.qty = total;
           } else {
             list.push({ ticker: stock.ticker, name: stock.name || stock.ticker, price: unit, qty: count });
           }
-          const portfolio = list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
+          const portfolio = roundMoney(list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0));
           return {
             userData: {
               ...s.userData,
-              balance: balance - cost,
+              balance: roundMoney(balance - cost),
               portfolio,
-              investedTotal: (Number(s.userData.investedTotal) || 0) + cost,
+              investedTotal: roundMoney((Number(s.userData.investedTotal) || 0) + cost),
               deals: (Number(s.userData.deals) || 0) + 1,
               portfolioStocks: list,
               analytics: capAnalytics([
@@ -265,14 +267,14 @@ export const useUserStore = create(
           const have = Math.max(1, Math.floor(Number(row.qty) || 1));
           const sold = Math.min(count, have);
           if (sold <= 0) return s;
-          const unit = Number(unitPrice) || Number(row.price) || 0;
-          const proceeds = unit * sold;
-          const costBasis = (Number(row.price) || 0) * sold;
+          const unit = roundMoney(Number(unitPrice) || Number(row.price) || 0);
+          const proceeds = roundMoney(unit * sold);
+          const costBasis = roundMoney((Number(row.price) || 0) * sold);
           row.qty = have - sold;
           if (row.qty <= 0) list.splice(idx, 1);
-          const portfolio = list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
-          const investedTotal = Math.max(0, Math.round((Number(s.userData.investedTotal) || 0) - costBasis));
-          const realizedPnl = Math.round((Number(s.userData.realizedPnl) || 0) + proceeds - costBasis);
+          const portfolio = roundMoney(list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0));
+          const investedTotal = Math.max(0, roundMoney((Number(s.userData.investedTotal) || 0) - costBasis));
+          const realizedPnl = roundMoney((Number(s.userData.realizedPnl) || 0) + proceeds - costBasis);
           // Как на сервере: доходность — от суммы пополнений (fallback — себестоимость).
           const profitBase = (Number(s.userData.depositedTotal) || 0) || investedTotal;
           return {
@@ -378,24 +380,29 @@ export const useUserStore = create(
           for (const key of ECONOMY_FIELDS) {
             if (state[key] !== undefined) next[key] = state[key];
           }
+          // Счёт песочницы тоже приходит с сервера: после очистки IndexedDB
+          // клиент не должен открывать новый счёт с повторным грантом.
+          if (state.sandboxAccountId !== undefined) next.sandboxAccountId = state.sandboxAccountId || null;
 
-          // Главы объединяем (а не перезаписываем): локальный прогресс, ещё не
-          // доехавший до сервера, не должен потеряться.
+          // Главы и экзамен — серверная база. Локальный кэш не объединяем:
+          // иначе прогресс предыдущего аккаунта на этом браузере перетекал бы в новый.
           const toIds = (list) => (Array.isArray(list) ? list.map(Number).filter((n) => Number.isFinite(n)) : []);
-          const serverChapters = toIds(state.chaptersDone);
-          const localChapters = toIds(next.chaptersDone);
-          next.chaptersDone = [...new Set([...serverChapters, ...localChapters])].sort((a, b) => a - b);
-          if (state.examPassed === true) next.examPassed = true;
+          next.chaptersDone = [...new Set(toIds(state.chaptersDone))].sort((a, b) => a - b);
+          next.examPassed = state.examPassed === true;
 
           // Остальной некритичный прогресс/настройки берём с сервера как есть.
           const CLIENT_KEYS = [
             'name', 'bio', 'avatar',
             'achievements', 'champion', 'daysStreak', 'lastStreakDate', 'goal', 'goalSum',
-            'accountMode', 'cardMask', 'activeOutfit', 'tournamentBestPlace', 'friendInvites',
+            'activeOutfit', 'friendInvites',
           ];
           for (const key of CLIENT_KEYS) {
             if (state[key] !== undefined) next[key] = state[key];
           }
+          // Реальный режим пока не подключён к брокеру: не восстанавливаем
+          // ложный 'real' из старого кэша/состояния.
+          next.accountMode = 'sandbox';
+          next.cardMask = null;
           if (Array.isArray(state.analytics)) next.analytics = capAnalytics(state.analytics);
 
           return { userData: next };

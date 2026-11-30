@@ -50,6 +50,7 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
     const price = quote?.priceExact;
     if (price == null) throw apiError('NO_PRICE', `По ${share.ticker} сейчас нет цены.`);
     const lot = Math.max(1, Math.floor(Number(share.lot) || 1));
+    const sharesRequested = shares != null ? Math.floor(Number(shares)) : null;
     const lotsRequested = shares != null
       ? sharesToLots(shares, lot)
       : Math.max(1, Math.floor(Number(lots) || 1));
@@ -58,31 +59,70 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
         body: { lot, qty: shares },
       });
     }
+    // Раньше 25 шт. при лоте 10 молча превращались в 20 шт. у брокера, а игра
+    // списывала 25. Теперь остаток лота — явная ошибка ДО любой сделки.
+    if (sharesRequested != null && sharesRequested !== lot * lotsRequested) {
+      throw apiError('LOT_NOT_MULTIPLE', `По ${share.ticker} можно торговать кратно ${lot} шт.`, 409, {
+        body: { lot, qty: shares, nearestLots: lotsRequested },
+      });
+    }
     const quantity = lot * lotsRequested;
     const id = nextOrderId();
     const order = {
       id, status: 'PENDING_CONFIRM', accountId: null, ownerKey,
       ticker: share.ticker, instrumentId: share.uid || share.figi,
       lot, lots: lotsRequested, quantity, direction, price,
+      // order_id у T-Invest — ключ идемпотентности. Один и тот же ключ при
+      // повторе после таймаута не должен создать вторую рыночную заявку.
+      brokerRequestId: randomUUID(),
       estCost: Math.round(price * quantity), createdAt: Date.now(),
     };
     await store.save(order);
     return order;
   }
 
+  // T-Invest вернул 4xx — заявка точно не принята. Сетевой таймаут/5xx —
+  // исход неизвестен: брокер мог исполнить заявку, не успев отдать ответ.
+  function isDefiniteBrokerRejection(error) {
+    const m = /^HTTP\s+(\d{3})\b/.exec(String(error?.message || ''));
+    if (!m) return false;
+    const status = Number(m[1]);
+    return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  }
+
   // Чистое исполнение у брокера: статус заявки меняет только confirmOrder/retryQueued,
   // чтобы после падения сети в БД остался понятный статус, а не «полу-исполнено».
+  // quantity у SandboxService/PostSandboxOrder — ЛОТЫ, не штуки.
   async function executeSandboxOrder(accountId, order) {
     try {
       const resp = await investCall('SandboxService/PostSandboxOrder', {
-        accountId, instrumentId: order.instrumentId, quantity: String(order.quantity),
+        accountId,
+        instrumentId: order.instrumentId,
+        quantity: String(order.lots),
+        orderId: order.brokerRequestId,
         direction: order.direction === 'SELL' ? 'ORDER_DIRECTION_SELL' : 'ORDER_DIRECTION_BUY',
         orderType: 'ORDER_TYPE_MARKET',
       });
       return { executed: true, tradeAvailable: true, brokerOrderId: resp?.orderId || null };
     } catch (e) {
-      return { executed: false, tradeAvailable: false, reason: e.message };
+      const definite = isDefiniteBrokerRejection(e);
+      return {
+        executed: false,
+        tradeAvailable: false,
+        definite,
+        reason: e.message,
+      };
     }
+  }
+
+  // Старые заявки в БД могли быть созданы до появления brokerRequestId.
+  // Перед отправкой выдаём ключ один раз и сохраняем его в строке, чтобы
+  // повтор после таймаута использовал тот же orderId.
+  async function ensureBrokerRequestId(order) {
+    if (order.brokerRequestId) return order;
+    const brokerRequestId = randomUUID();
+    const saved = await store.update(order.id, { brokerRequestId });
+    return { ...order, ...saved, brokerRequestId };
   }
 
   async function confirmOrder(accountId, orderId, ownerKey = null) {
@@ -94,10 +134,12 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
 
     // Атомарный захват: между чтением и отправкой брокеру другой инстанс мог
     // подтвердить ту же заявку. claim переводит только PENDING_CONFIRM → EXECUTING.
-    const claimed = await store.claim(orderId, 'PENDING_CONFIRM', { status: 'EXECUTING', accountId });
+    const claimed = await store.claim(orderId, 'PENDING_CONFIRM', {
+      status: 'EXECUTING', accountId, executingAt: Date.now(),
+    });
     if (!claimed) throw apiError('ORDER_NOT_FOUND', 'Заявка уже исполняется или исполнена.');
 
-    const result = await executeSandboxOrder(accountId, claimed);
+    const result = await executeSandboxOrder(accountId, await ensureBrokerRequestId(claimed));
     if (result.executed) {
       const saved = await store.update(orderId, {
         status: 'EXECUTED', accountId, brokerOrderId: result.brokerOrderId,
@@ -105,12 +147,21 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
       return { executed: true, tradeAvailable: true, order: publicOrder(saved) };
     }
 
-    const saved = await store.update(orderId, { status: 'FAILED_TEMP', accountId });
+    // Неизвестный исход (таймаут/сеть/5xx) нельзя считать отказом: заявка могла
+    // исполниться. Оставляем её в QUEUED; повтор отправит ТОТ ЖЕ orderId
+    // (ключ идемпотентности), поэтому второй рыночной заявки не возникнет.
+    const nextStatus = result.definite ? 'FAILED_TEMP' : 'QUEUED';
+    const saved = await store.update(orderId, {
+      status: nextStatus,
+      accountId,
+      ...(nextStatus === 'QUEUED' ? { queuedAt: Date.now() } : {}),
+    });
     return {
       executed: false,
       tradeAvailable: false,
       reason: result.reason,
-      order: { ...publicOrder(saved), status: 'COULD_QUEUE' },
+      outcomeUnknown: !result.definite,
+      order: publicOrder(saved),
     };
   }
 
@@ -170,26 +221,33 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
 
   // После рестарта/на другом инстансе очередь читается из store (в проде — из БД),
   // а не из памяти процесса. Захват QUEUED → EXECUTING не даёт исполнить дважды.
-  async function retryQueued(ownerKey = null) {
+  // Зависшие EXECUTING старше 2 минут тоже подбираем: повтор идёт с тем же orderId.
+  async function retryQueued(ownerKey = null, { staleMs = 120_000 } = {}) {
     const results = [];
-    const { queued } = await store.list(ownerKey);
+    const queued = typeof store.listRecoverable === 'function'
+      ? await store.listRecoverable(ownerKey, staleMs)
+      : (await store.list(ownerKey)).queued;
     for (const order of queued) {
       if (!order.accountId) {
         results.push({ id: order.id, executed: false, reason: 'NO_ACCOUNT' });
         continue;
       }
-      const claimed = await store.claim(order.id, 'QUEUED', { status: 'EXECUTING' });
+      const claimed = await store.claim(order.id, order.status, {
+        status: 'EXECUTING', accountId: order.accountId, executingAt: Date.now(),
+      });
       if (!claimed) continue; // другой инстанс уже забрал заявку
-      const res = await executeSandboxOrder(order.accountId, claimed);
+      const res = await executeSandboxOrder(order.accountId, await ensureBrokerRequestId(claimed));
       if (res.executed) {
         await store.update(order.id, {
           status: 'EXECUTED', accountId: order.accountId, brokerOrderId: res.brokerOrderId,
         });
         results.push({ id: order.id, executed: true });
       } else {
-        // Оставляем в очереди: следующий retry попробует снова.
-        await store.update(order.id, { status: 'QUEUED', accountId: order.accountId });
-        results.push({ id: order.id, executed: false });
+        // Оставляем в очереди: следующий retry отправит тот же orderId.
+        await store.update(order.id, {
+          status: 'QUEUED', accountId: order.accountId, queuedAt: Date.now(),
+        });
+        results.push({ id: order.id, executed: false, reason: res.reason });
       }
     }
     return results;

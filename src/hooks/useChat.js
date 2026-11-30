@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useUserStore } from '../store/userStore';
 import { askAssistant, isAiConfigured } from '../services/ai';
-import { tradeByTicker, openSandboxAccount } from '../services/invest';
+import { openSandboxAccount, prepareBrokerOrder, confirmPreparedOrder, cancelPreparedOrder } from '../services/invest';
 import { useQuotes } from './useQuotes';
 import { SUGGEST_TICKERS, CHOICE_PHRASES, toStockCard } from '../data/chatCards';
 
@@ -27,6 +27,8 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
     { id: 1, sender: 'ai', type: 'text', text: 'Привет! Я **Ти-Стартик**. Помогу разобраться с акциями и рисками. Спроси, например: «Расскажи про SBER» или «Хочу взять 1 лот GAZP».' },
   ]);
   const [isThinking, setIsThinking] = useState(false);
+  // Защита от двойного клика по «Подтвердить»: id заявки уже в полёте.
+  const confirmingRef = useRef(new Set());
   const [selectedStock, setSelectedStock] = useState(null);
   const [suggestedStocks, setSuggestedStocks] = useState([]);
   const [suggestActive, setSuggestActive] = useState(false);
@@ -132,26 +134,42 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
     const count = Math.max(1, Math.floor(Number(qty) || 1));
     setSelectedStock(null);
 
-    const res = await runTrade(stock, count, 'buy');
+    // Если у пользователя есть брокерский счёт, сначала готовим заявку на бирже.
+    // Так некратное лоту количество отклоняется ДО списания игровых денег.
+    let brokerOrderId = null;
+    let accountId = userData?.sandboxAccountId;
+    if (accountId) {
+      try {
+        const prep = await prepareBrokerOrder(accountId, { ticker: stock.ticker, qty: count, direction: 'BUY' });
+        brokerOrderId = prep?.orderId || null;
+      } catch (e) {
+        pushAiText(`**Сделка не прошла.** ${e.message}`);
+        return;
+      }
+    }
+
+    const res = await runTrade(stock, count, 'buy', brokerOrderId);
     if (res && res.ok === false) {
+      if (brokerOrderId) {
+        try { await cancelPreparedOrder(brokerOrderId); } catch { /* уже исполнена/отменена */ }
+      }
       pushAiText(`**Сделка не прошла.** ${res.message}`);
       return;
     }
     trackEvent?.(`Сделка в песочнице ${stock.ticker} x${count}`);
 
     let note = '';
-    if (userData.sandboxAccountId) {
+    if (brokerOrderId) {
       try {
-        // count — штуки: сервер сам пересчитает их в лоты по справочнику MOEX
-        // (для бумаги с lot = 10 две штуки — меньше лота, заявка не создаётся).
-        const r = await tradeByTicker(userData.sandboxAccountId, { ticker: stock.ticker, qty: count, direction: 'BUY', confirm: true });
-        note = r.executed ? ' Заявка исполнена в песочнице T-Invest.' : ' Заявка сохранена и уйдёт, когда появится возможность.';
+        const r = await confirmPreparedOrder(accountId, brokerOrderId);
+        note = r.executed
+          ? ' Заявка исполнена в песочнице T-Invest.'
+          : ' Брокерская заявка сохранена, но не исполнена. Автоматической отправки нет — повтори позже.';
       } catch (e) {
-        console.warn('sandbox order failed:', e.message);
-        note = e.code === 'LOT_TOO_SMALL'
-          ? ` В брокерскую песочницу заявка не ушла (${e.message})`
-          : ' (песочница T-Invest недоступна, прогресс сохранён в T-Start).';
+        note = ` Брокерская песочница не подтвердила заявку (${e.message}).`;
       }
+    } else if (!accountId) {
+      note = ' (брокерская песочница не подключена — сделка только в T-Start).';
     }
     const unit = Number(res?.price) || Number(stock.price) || 0;
     pushAiText(`✅ Сделка совершена: ${count} шт. **${stock.ticker}** по ~${unit} ₽.${note}`);
@@ -159,47 +177,53 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
 
   // --- Подтверждение заявки из metadata (без требования регистрации) ---
   const confirmOrder = async (order) => {
-    if (!order) return;
-    // Сервер уже подготовил заявку: id, лот и quantity — настоящие, из котировки MOEX.
+    if (!order?.id) return;
+    // Двойной клик не должен повторять ни игровую, ни брокерскую операцию.
+    if (confirmingRef.current.has(order.id)) return;
+    confirmingRef.current.add(order.id);
+
+    // Сервер уже подготовил заявку: quantity — штуки, кратны лоту MOEX.
     const shares = Math.max(1, Math.floor(Number(order.quantity) || Number(order.lots) || 1));
     const side = order.action === 'sell' ? 'sell' : 'buy';
     const estUnit = Number(order.price)
       || (order.estCost && shares ? Math.round(Number(order.estCost) / shares) : 0);
 
-    // 1) Экономика игры — только СЕРВЕР: он проверяет баланс/бумаги и пишет журнал.
-    const eco = await runTrade({ ticker: order.ticker, name: order.ticker, priceExact: estUnit }, shares, side);
-    if (eco && eco.ok === false) {
-      pushAiText(`❌ Заявку **${order.id}** не исполнил: ${eco.message}`);
-      return;
-    }
-    trackEvent?.(`Сделка в песочнице ${order.ticker} x${shares}`);
-
-    // 2) Заявка в брокерской песочнице T-Invest — отдельный контур, на баланс игры не влияет.
-    let accountId = userData?.sandboxAccountId;
-    if (!accountId) {
-      try {
-        accountId = await openSandboxAccount();
-        useUserStore.getState().setSandboxAccountId(accountId);
-      } catch (e) {
-        pushAiText(`✅ Сделка в T-Start прошла. Брокерская песочница недоступна (${e.message}).`);
+    try {
+      // 1) Экономика игры — только СЕРВЕР. clientOrderId = id заявки, поэтому
+      // повтор того же подтверждения не спишет деньги второй раз.
+      const eco = await runTrade({ ticker: order.ticker, name: order.ticker, priceExact: estUnit }, shares, side, order.id);
+      if (eco && eco.ok === false) {
+        pushAiText(`❌ Заявку **${order.id}** не исполнил: ${eco.message}`);
         return;
       }
-    }
+      trackEvent?.(`Сделка в песочнице ${order.ticker} x${shares}`);
 
-    try {
-      const r = await tradeByTicker(accountId, {
-        ticker: order.ticker,
-        lots: order.lots,
-        direction: side === 'sell' ? 'SELL' : 'BUY',
-        confirm: true,
-      });
-      if (r.executed) {
-        pushAiText(`✅ Заявка **${order.id}** исполнена: ${side === 'buy' ? 'куплено' : 'продано'} ${shares} шт. ${order.ticker}.`);
-      } else {
-        pushAiText(`Заявку **${order.id}** сейчас выполнить не удалось, но она сохранена и уйдёт автоматически, когда появится возможность.`);
+      // 2) Подтверждаем ИМЕННО существующую заявку, а не создаём новую.
+      let accountId = userData?.sandboxAccountId;
+      if (!accountId) {
+        try {
+          accountId = await openSandboxAccount();
+          useUserStore.getState().setSandboxAccountId(accountId);
+        } catch (e) {
+          pushAiText(`✅ Сделка в T-Start прошла. Брокерская песочница недоступна (${e.message}).`);
+          return;
+        }
       }
-    } catch (e) {
-      pushAiText(`Не получилось отправить заявку (${e.message}). Она сохранена — повторим позже.`);
+
+      try {
+        const r = await confirmPreparedOrder(accountId, order.id);
+        if (r.executed) {
+          pushAiText(`✅ Заявка **${order.id}** исполнена: ${side === 'buy' ? 'куплено' : 'продано'} ${shares} шт. ${order.ticker}.`);
+        } else if (r.outcomeUnknown) {
+          pushAiText(`Заявку **${order.id}** брокер не подтвердил вовремя. Повторная отправка использует тот же ключ идемпотентности; автоматической очереди нет.`);
+        } else {
+          pushAiText(`Заявку **${order.id}** брокер отклонил (${r.reason || 'без причины'}). Сделка в T-Start уже проведена; повтори брокерскую операцию позже.`);
+        }
+      } catch (e) {
+        pushAiText(`✅ Сделка в T-Start прошла. Брокерская заявка не подтверждена (${e.message}); второй раз её не создаём.`);
+      }
+    } finally {
+      confirmingRef.current.delete(order.id);
     }
   };
 

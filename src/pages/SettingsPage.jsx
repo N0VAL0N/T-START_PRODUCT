@@ -1,9 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, LogOut, FlaskConical, Activity, CreditCard, ShieldCheck } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LogOut, Activity, CreditCard, Lock } from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
-import AccountModeModal from '../components/AccountModeModal';
-import CardForm from '../components/CardForm';
 import { useUserStore } from '../store/userStore';
 import { logout as apiLogout } from '../api/auth';
 
@@ -12,9 +10,6 @@ export default function SettingsPage({ userData }) {
   const [modalType, setModalType] = useState(null);
 
   const resetStoreAccount = useUserStore((s) => s.resetAccount);
-  const setAccountMode = useUserStore((s) => s.setAccountMode);
-
-  const isReal = userData.accountMode === 'real';
 
   // Выход: закрываем серверную сессию (cookie), чистим локальный кэш и
   // возвращаемся к экрану входа. Перезагрузка нужна, чтобы App перечитал /api/me.
@@ -22,18 +17,6 @@ export default function SettingsPage({ userData }) {
     try { await apiLogout(); } catch { /* даже если сеть отвалилась — выходим локально */ }
     resetStoreAccount();
     window.location.assign('/');
-  };
-
-  // CardForm отдаёт (mask, raw) после собственной валидации — здесь только применяем режим.
-  const activateRealAccount = (_mask, raw) => {
-    const mask = `•••• ${raw.number.slice(-4)}`;
-    setAccountMode('real', mask);
-    setModalType(null);
-  };
-
-  const switchToSandbox = () => {
-    setAccountMode('sandbox', null);
-    setModalType(null);
   };
 
   return (
@@ -48,31 +31,15 @@ export default function SettingsPage({ userData }) {
       <div className="space-y-6">
         <div>
           <p className="text-xs font-bold text-gray-500 mb-2 px-2">АККАУНТ</p>
-          <div onClick={() => setModalType('account')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
+          <div className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 opacity-80">
             <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-              <CreditCard size={20} className="text-yellow-500" />
+              <CreditCard size={20} className="text-gray-400" />
               <div>
                 <p className="font-medium text-sm">Реальный счёт</p>
-                <p className="text-xs text-gray-500">
-                  {isReal ? `Подключён: ${userData.cardMask || 'реальный счёт'}` : 'Подключить Т-Инвестиции'}
-                </p>
+                <p className="text-xs text-gray-500">Пока недоступен: боевой контур MCP не подключён.</p>
               </div>
             </div>
-            <ChevronRight size={20} className="text-gray-400" />
-          </div>
-        </div>
-
-        <div>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-2">РЕЖИМ СЧЁТА</p>
-          <div onClick={() => setModalType('mode')} className="p-4 rounded-2xl flex justify-between items-center bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 cursor-pointer hover:border-yellow-400 transition-colors">
-            <div className="flex items-center gap-3 text-gray-900 dark:text-white">
-              <FlaskConical size={20} className={isReal ? 'text-green-500' : 'text-yellow-500'} />
-              <div>
-                <p className="font-medium text-sm">{isReal ? 'Реальный счёт' : 'Демо-счёт (Sandbox)'}</p>
-                <p className="text-xs text-gray-500">Переключить режим (демо / реальный)</p>
-              </div>
-            </div>
-            <ChevronRight size={20} className="text-gray-400" />
+            <Lock size={18} className="text-gray-400" />
           </div>
         </div>
 
@@ -94,39 +61,6 @@ export default function SettingsPage({ userData }) {
           <LogOut size={20} /> Выйти из аккаунта
         </button>
       </div>
-
-      {modalType === 'mode' && (
-        <AccountModeModal
-          open={modalType === 'mode'}
-          currentMode={userData.accountMode || 'sandbox'}
-          onChange={(mode, mask) => setAccountMode(mode, mask)}
-          onClose={() => setModalType(null)}
-        />
-      )}
-
-      {modalType === 'account' && (
-        <SettingsModal title={isReal ? 'Реальный счёт подключён' : 'Подключение реального счёта'} onClose={() => setModalType(null)}>
-          {isReal ? (
-            <>
-              <div className="flex items-start gap-2 p-3 rounded-xl bg-green-500/10 text-green-600 dark:text-green-400 text-sm mb-4">
-                <ShieldCheck size={18} className="shrink-0 mt-0.5" />
-                <span>Реальный режим активен. Привязанная карта: <strong>{userData.cardMask || '•••• ••••'}</strong>. Сделки идут по реальным котировкам.</span>
-              </div>
-              <button onClick={switchToSandbox} className="w-full bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-white font-bold py-3 rounded-xl hover:opacity-90 transition-colors">
-                Вернуться в песочницу (демо)
-              </button>
-            </>
-          ) : (
-            <>
-              <p className="text-sm text-gray-500 mb-4">
-                Чтобы торговать реальными деньгами, привяжи банковскую карту. Данные карты проверяются и не хранятся на сервере — сохраняется только последние 4 цифры.
-              </p>
-              <CardForm onSubmit={activateRealAccount} />
-            </>
-          )}
-        </SettingsModal>
-      )}
-
 
       {modalType === 'analytics' && (
         <SettingsModal title="Аналитика действий" onClose={() => setModalType(null)}>

@@ -51,17 +51,28 @@ test('sharesToLots: некорректный lot трактуется как 1',
 
 test('заявка по штукам пересчитывается в лоты на сервере', async () => {
   const { orders } = makeOrders();
-  const order = await orders.prepareOrder({ ticker: 'gazp', shares: 12, direction: 'BUY', ownerKey: 'u:1' });
+  const order = await orders.prepareOrder({ ticker: 'gazp', shares: 20, direction: 'BUY', ownerKey: 'u:1' });
 
   assert.equal(order.ticker, 'GAZP');
   assert.equal(order.lot, 10);
-  assert.equal(order.lots, 1);
-  assert.equal(order.quantity, 10);
+  assert.equal(order.lots, 2);
+  assert.equal(order.quantity, 20);
   assert.equal(order.price, 250.6);
-  assert.equal(order.estCost, 2506);
+  assert.equal(order.estCost, 5012);
   assert.equal(order.status, 'PENDING_CONFIRM');
   assert.equal(order.ownerKey, 'u:1');
   assert.match(order.id, /^PO-[A-Z0-9]{10}$/);
+  assert.match(order.brokerRequestId, /^[0-9a-f-]{36}$/);
+});
+
+test('некратное лоту количество отклоняется до создания заявки', async () => {
+  const { orders, calls } = makeOrders();
+  await assert.rejects(
+    () => orders.prepareOrder({ ticker: 'GAZP', shares: 12, direction: 'BUY', ownerKey: 'u:1' }),
+    (e) => e.code === 'LOT_NOT_MULTIPLE' && e.status === 409 && e.body?.lot === 10 && e.body?.nearestLots === 1,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal((await orders.list('u:1')).pending.length, 0);
 });
 
 test('меньше одного лота → LOT_TOO_SMALL, брокерская ручка не вызывается', async () => {
@@ -82,17 +93,19 @@ test('лоты без штук работают как раньше: quantity = 
   assert.equal(order.direction, 'SELL');
 });
 
-test('confirmOrder отправляет брокеру штуки и закрывает заявку', async () => {
+test('confirmOrder отправляет брокеру лоты и ключ идемпотентности', async () => {
   const { orders, calls } = makeOrders();
-  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 25, direction: 'BUY', ownerKey: 'u:1' });
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 20, direction: 'BUY', ownerKey: 'u:1' });
   assert.equal(order.quantity, 20);
+  assert.equal(order.lots, 2);
 
   const result = await orders.confirmOrder('acc-1', order.id, 'u:1');
   assert.equal(result.executed, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, 'SandboxService/PostSandboxOrder');
   assert.equal(calls[0].payload.accountId, 'acc-1');
-  assert.equal(calls[0].payload.quantity, '20');
+  assert.equal(calls[0].payload.quantity, '2', 'в API уходит число лотов, не штук');
+  assert.equal(calls[0].payload.orderId, order.brokerRequestId, 'ключ идемпотентности стабилен');
   assert.equal(calls[0].payload.direction, 'ORDER_DIRECTION_BUY');
   assert.equal((await orders.list('u:1')).pending.length, 0);
 });
@@ -133,6 +146,28 @@ test('рестарт: новый инстанс видит PENDING_CONFIRM и QU
   assert.deepEqual(list.queued.map((o) => o.id), [queued.id]);
 });
 
+test('неизвестный исход брокера не считается отказом: заявка остаётся QUEUED', async () => {
+  const store = createMemoryOrderStore();
+  const calls = [];
+  const orders = createOrders({
+    investCall: async (method, payload) => {
+      calls.push({ method, payload });
+      throw new Error('The operation was aborted due to timeout');
+    },
+    fromQ: () => 0,
+    getQuote: async () => ({ priceExact: 250.6 }),
+    resolveTradeableShare: async (ticker) => ({ ticker, lot: 10, uid: 'uid-test' }),
+    store,
+  });
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  const result = await orders.confirmOrder('acc-1', order.id, 'u:1');
+  assert.equal(result.executed, false);
+  assert.equal(result.outcomeUnknown, true);
+  assert.equal(result.order.status, 'QUEUED');
+  const recoverable = await store.listRecoverable('u:1', 0);
+  assert.deepEqual(recoverable.map((o) => o.id), [order.id]);
+});
+
 test('retryQueued: новый инстанс исполняет QUEUED из общего хранилища', async () => {
   const store = createMemoryOrderStore();
   const first = makeOrders({ store });
@@ -145,4 +180,29 @@ test('retryQueued: новый инстанс исполняет QUEUED из об
   assert.deepEqual(results, [{ id: queued.id, executed: true }]);
   assert.equal(second.calls.length, 1, 'заявка ушла брокеру ровно один раз');
   assert.equal((await second.orders.list('u:1')).queued.length, 0);
+});
+
+test('зависший EXECUTING подбирается и повторяет ТОТ ЖЕ orderId', async () => {
+  const store = createMemoryOrderStore();
+  const calls = [];
+  const orders = createOrders({
+    investCall: async (method, payload) => {
+      calls.push({ method, payload });
+      return { orderId: 'broker-1' };
+    },
+    fromQ: () => 0,
+    getQuote: async () => ({ priceExact: 250.6 }),
+    resolveTradeableShare: async (ticker) => ({ ticker, lot: 10, uid: 'uid-test' }),
+    store,
+  });
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await store.update(order.id, { status: 'EXECUTING', accountId: 'acc-1' });
+  // Искусственно «старим» захват, чтобы recovery увидел его сразу.
+  await store.update(order.id, { executingAt: 0, updatedAt: 0 });
+
+  const results = await orders.retryQueued('u:1', { staleMs: 0 });
+  assert.deepEqual(results, [{ id: order.id, executed: true }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].payload.quantity, '1');
+  assert.equal(calls[0].payload.orderId, order.brokerRequestId);
 });

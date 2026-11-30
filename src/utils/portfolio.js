@@ -41,7 +41,7 @@ export function aggregateHoldings(stocks) {
     }
     cur.qty += qty;
     cur.invested += price * qty;
-    cur.avgPrice = cur.qty > 0 ? Math.round(cur.invested / cur.qty) : 0;
+    cur.avgPrice = cur.qty > 0 ? Math.round((cur.invested / cur.qty) * 100) / 100 : 0;
     if (!cur.riskLevel && s?.riskLevel) cur.riskLevel = s.riskLevel;
   }
   return [...map.values()];

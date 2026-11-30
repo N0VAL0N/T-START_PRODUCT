@@ -1,11 +1,12 @@
 import { QUEST_REWARD } from './state.mjs';
+import { moscowDayKey } from './day.mjs';
 
 export function createDeposit({ config }) {
   const DEPOSIT_DAILY_LIMIT = config.DEPOSIT_DAILY_LIMIT;
   const depositUsage = new Map();
   // Одноразовый приветственный бонус за первый урок (режим без БД): кто уже забрал.
   const questClaimed = new Set();
-  const todayKey = () => new Date().toISOString().slice(0, 10);
+  const todayKey = () => moscowDayKey();
 
   function getDepositStatus(userId) {
     const key = String(userId || 'anon');

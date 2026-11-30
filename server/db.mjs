@@ -30,11 +30,15 @@ export function initDb(config) {
     return { pool: null, available };
   }
 
+  const ca = config?.DB_CA_CERT || null;
+  const insecure = Boolean(config?.DB_INSECURE_TLS);
   pool = new Pool({
     connectionString,
-    // Neon/Vercel Postgres отдают сертификат, который Node не всегда знает в цепочке.
-    // Подключаемся с отключённой проверкой только на стороне БД (строка из Neon и так приватна).
-    ssl: { rejectUnauthorized: false },
+    // По умолчанию проверяем сертификат сервера. Раньше rejectUnauthorized:false
+    // принимал любой сертификат и делал TLS формальным.
+    ssl: insecure
+      ? { rejectUnauthorized: false }
+      : { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
     max: 5,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 8_000,
@@ -62,9 +66,19 @@ export function ensureSchema() {
           id         UUID PRIMARY KEY,
           username   TEXT UNIQUE NOT NULL,
           pass_hash  TEXT NOT NULL,
+          token_version INTEGER NOT NULL DEFAULT 0,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
       `);
+      // Логин без учёта регистра: Anna и anna — один и тот же логин.
+      // Существующая UNIQUE(username) не ловит разный регистр, поэтому нужен
+      // отдельный индекс по lower(username). Если в старой базе уже есть дубли,
+      // миграция упадёт и повторится на следующем запросе — это лучше, чем
+      // молча выбирать «не ту» строку при входе.
+      await pool.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_idx ON users (lower(username));
+      `);
+      await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
       await pool.query(`
         CREATE TABLE IF NOT EXISTS user_state (
           user_id    UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -98,6 +112,21 @@ export function ensureSchema() {
       await pool.query(`
         CREATE INDEX IF NOT EXISTS deposits_user_day_idx ON deposits (user_id, day);
       `);
+      // Пополнения брокерской песочницы: тот же дневной потолок, что у виртуального
+      // /api/deposit. Без журнала публичный payin позволял наращивать баланс пачками.
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS sandbox_payins (
+          id         BIGSERIAL PRIMARY KEY,
+          user_key   TEXT NOT NULL,
+          account_id TEXT NOT NULL,
+          amount     INTEGER NOT NULL,
+          day        DATE NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS sandbox_payins_key_day_idx ON sandbox_payins (user_key, day);
+      `);
       // Журнал сделок. Две задачи:
       //  1) идемпотентность: повторный запрос с тем же client_order_id НЕ исполняется
       //     второй раз (двойной клик/ретрай после таймаута);
@@ -112,11 +141,14 @@ export function ensureSchema() {
           name            TEXT,
           side            TEXT NOT NULL,
           qty             INTEGER NOT NULL,
-          price           INTEGER NOT NULL,
+          price           DOUBLE PRECISION NOT NULL,
           created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           UNIQUE (user_id, client_order_id)
         );
       `);
+      // Копейки: раньше цена была INTEGER и каждая сделка округлялась до рубля.
+      // DOUBLE PRECISION сохраняет дробную цену; существующая колонка расширяется.
+      await pool.query('ALTER TABLE trades ALTER COLUMN price TYPE DOUBLE PRECISION USING price::double precision');
       // Для баз, созданных до появления истории: добавляем имя бумаги, чтобы
       // профиль показывал «Сбербанк», а не только SBER.
       await pool.query('ALTER TABLE trades ADD COLUMN IF NOT EXISTS name TEXT');
@@ -144,11 +176,16 @@ export function ensureSchema() {
           status          TEXT NOT NULL DEFAULT 'PENDING_CONFIRM',
           account_id      TEXT,
           broker_order_id TEXT,
+          broker_request_id TEXT,
           created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
           queued_at       TIMESTAMPTZ,
+          executing_at    TIMESTAMPTZ,
           updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
         );
       `);
+      // Для баз, созданных до идемпотентности/подбора зависших заявок.
+      await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS broker_request_id TEXT');
+      await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS executing_at TIMESTAMPTZ');
       await pool.query(`
         CREATE INDEX IF NOT EXISTS orders_user_status_idx ON orders (user_key, status, created_at DESC);
       `);

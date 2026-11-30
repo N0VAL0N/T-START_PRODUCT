@@ -57,11 +57,12 @@ export function createLimiter({ windowMs, max }) {
 }
 
 /**
- * Лимитер окна в Postgres. При недоступности БД откатывается на память
- * (fail-open по доступности, но не по безопасности: счётчик продолжает работать).
- * @param {{ windowMs: number, max: number }} opts
+ * Лимитер окна в Postgres. При недоступности БД:
+ *  - failClosed=true (деньги) — отказываем, чтобы лимит не распадался по инстансам;
+ *  - иначе — откат на память (для некритичных ручек).
+ * @param {{ windowMs: number, max: number, failClosed?: boolean }} opts
  */
-export function createDbLimiter({ windowMs, max }) {
+export function createDbLimiter({ windowMs, max, failClosed = false }) {
   const memory = createLimiter({ windowMs, max });
 
   async function dbHit(key) {
@@ -99,6 +100,9 @@ export function createDbLimiter({ windowMs, max }) {
       try {
         return await dbHit(key);
       } catch {
+        if (failClosed) {
+          return { ok: false, remaining: 0, retryAfter: 60, unavailable: true };
+        }
         return memory.hit(key);
       }
     },
@@ -117,7 +121,13 @@ export function createDbLimiter({ windowMs, max }) {
 
 /** IP клиента с учётом прокси (Vercel/Amvera ставят x-forwarded-for). */
 export function clientIp(req) {
+  // x-real-ip выставляет доверенный прокси. Если его нет — берём ПОСЛЕДНИЙ
+  // элемент X-Forwarded-For (его добавил ближайший прокси), а не первый:
+  // первый клиент может подделать сам, начиная цепочку с произвольного IP.
+  const real = req?.headers?.['x-real-ip'];
+  if (real) return String(Array.isArray(real) ? real[0] : real).trim() || 'unknown';
   const fwd = req?.headers?.['x-forwarded-for'];
-  const raw = (Array.isArray(fwd) ? fwd[0] : fwd) || req?.socket?.remoteAddress || 'unknown';
-  return String(raw).split(',')[0].trim() || 'unknown';
+  const chain = String(Array.isArray(fwd) ? fwd.join(',') : (fwd || '')).split(',').map((s) => s.trim()).filter(Boolean);
+  const raw = chain[chain.length - 1] || req?.socket?.remoteAddress || 'unknown';
+  return String(raw).trim() || 'unknown';
 }

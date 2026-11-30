@@ -8,15 +8,8 @@ const API = '/api';
 // Считаем настроенным; реальная проверка — /api/health на бэке.
 export const isAiConfigured = () => true;
 
-/**
- * Отправить диалог. Возвращает { text, metadata, pending? }.
- *  - text     — чистый текст без служебных [[TRADE:...]] (бэкенд их вырезает);
- *  - metadata — массив подготовленных заявок: [{ id, action, ticker, lots, price, estCost, ... }];
- *  - pending/orderId/ticker/lots — обратная совместимость (первая заявка).
- * userContext: { accountId, balance } — баланс нужен бэкенду для проверки средств.
- * @param {Array<{role,content}>} history
- * @param {object} userContext
- */
+// userContext оставлен для обратной совместимости, но баланс больше не
+// используется: сервер не доверяет клиентскому балансу.
 export async function askAssistant(history, userContext = {}) {
   const res = await fetch(`${API}/ai/chat`, {
     method: 'POST',

@@ -8,6 +8,8 @@ import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import StockExam from '../components/StockExam';
 import { useUserStore } from '../store/userStore';
+import { submitExam } from '../api/auth';
+import { fetchRisk } from '../services/invest';
 import { fetchQuotes } from '../api/invest/quotes';
 import { fetchCandles } from '../api/invest/candles';
 import { fetchBrand } from '../api/invest/brand';
@@ -168,6 +170,19 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
     return () => { alive = false; };
   }, [ticker, setQuotes]);
 
+  // 1b. Риск грузится отдельно (90 дней свечей, серверный кэш 6 часов):
+  // цена карточки не должна ждать этот тяжёлый запрос.
+  useEffect(() => {
+    let alive = true;
+    fetchRisk([ticker])
+      .then((risks) => {
+        if (!alive || !risks?.[0]) return;
+        setStock((prev) => (prev ? { ...prev, ...risks[0] } : prev));
+      })
+      .catch(() => { /* нет оценки — покажем «риск н/д» */ });
+    return () => { alive = false; };
+  }, [ticker]);
+
   // 2. О компании — отдельно от графика, чтобы смена таймфрейма не трогала блок.
   useEffect(() => {
     if (!companyUnlocked) return undefined;
@@ -260,7 +275,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between">
               <span className="text-xs text-gray-500">Оценка риска</span>
-              <RiskPill level={stock.riskLevel || 'Умеренный'} />
+              <RiskPill level={stock.riskLevel} />
             </div>
             {stock.riskNote && <p className="text-xs text-gray-500 mt-2">{stock.riskNote}</p>}
           </div>
@@ -370,10 +385,23 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
       <StockExam
         open={examOpen}
         onClose={() => setExamOpen(false)}
-        onPass={() => {
+        onPass={async (answers) => {
+          try {
+            const r = await submitExam(answers);
+            if (!r?.passed) {
+              return { ok: false, message: `Правильных ответов ${r?.score ?? 0} из ${r?.total ?? '?'}. Нужно без ошибок.` };
+            }
+          } catch (e) {
+            // Локальная разработка без БД: сервер не может проверить ответы,
+            // но игра остаётся работоспособной.
+            if (!(e?.code === 'ACCOUNTS_DISABLED' || e?.status === 503)) {
+              return { ok: false, message: e?.message || 'Не удалось отправить ответы на проверку.' };
+            }
+          }
           // После сдачи график догрузится сразу, с индикатором загрузки.
           setPendingTimeframe(timeframe);
           unlockExam();
+          return { ok: true };
         }}
       />
 

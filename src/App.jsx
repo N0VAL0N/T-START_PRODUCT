@@ -98,6 +98,25 @@ function TradePage({ userData, onTrade, trackEvent }) {
   const freshMatches = String(fresh?.ticker || '').toUpperCase() === symbol;
   const stock = freshMatches ? fresh : (cachedQuote?.price != null ? cachedQuote : null);
 
+  // Прямой адрес /buy/:ticker не должен обходить экзамен: карточка и сервер
+  // проверяют один и тот же флаг, поэтому здесь показываем тот же замок.
+  if (!userData?.examPassed) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-[#0a0a0a] flex items-center justify-center p-6">
+        <div className="max-w-md w-full p-6 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 text-center">
+          <p className="text-lg font-bold text-gray-900 dark:text-white mb-2">Сначала экзамен по акции</p>
+          <p className="text-sm text-gray-500 mb-5">Торговля откроется после мини-теста без ошибок в карточке бумаги.</p>
+          <button
+            onClick={() => navigate(`/asset/${symbol}`)}
+            className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors"
+          >
+            Перейти к карточке {symbol}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!stock) return <TradeLoading isSell={isSell} ticker={symbol} onBack={() => navigate(-1)} />;
 
   // Сколько штук уже есть — для продажи больше этого не дадим выбрать.
@@ -167,10 +186,14 @@ export default function App() {
   const sellStock = useUserStore((s) => s.sellStock);
   const applyEconomy = useUserStore((s) => s.applyEconomy);
   const applyServerState = useUserStore((s) => s.applyServerState);
+  const resetStoreAccount = useUserStore((s) => s.resetAccount);
+  const setServerUser = useUserStore((s) => s.setUser);
 
   // Снимок серверного состояния из /api/me: прогресс глав/экзамена хранится в БД,
   // поэтому при входе с другого устройства он должен подтянуться, а не остаться «локальным».
   const [serverState, setServerState] = useState(null);
+  // Один раз применяем снимок сервера; до этого PUT /api/state не отправляем.
+  const serverStateAppliedRef = useRef(false);
 
   useEffect(() => {
     if (isDark) document.documentElement.classList.add('dark');
@@ -184,7 +207,14 @@ export default function App() {
         const data = await getMe();
         if (cancelled) return;
         if (data?.user) {
-
+          // Кэш IndexedDB мог остаться от другого аккаунта. Пока серверный
+          // снимок этого пользователя не применён, чужой прогресс не используем.
+          const cachedUser = useUserStore.getState().serverUser;
+          if (cachedUser?.id !== data.user.id) {
+            resetStoreAccount();
+            setServerUser(data.user);
+            serverStateAppliedRef.current = false;
+          }
           setAuth('ok');
           if (data.state) setServerState(data.state);
         } else {
@@ -198,7 +228,7 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [resetStoreAccount, setServerUser]);
 
   useEffect(() => {
     if (hasHydrated && userData) { syncOutfits(); touchStreak(); }
@@ -207,7 +237,6 @@ export default function App() {
 
   // Один раз применяем серверный снимок прогресса (главы/экзамен/экономика).
   // Ждём userData: локальный профиль может создаваться чуть позже ответа /api/me.
-  const serverStateAppliedRef = useRef(false);
   useEffect(() => {
     if (!userData || !serverState || serverStateAppliedRef.current) return;
     serverStateAppliedRef.current = true;
@@ -221,14 +250,15 @@ export default function App() {
   const SYNC_FIELDS = [
     'name', 'bio', 'avatar',
     'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
-    'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
-    'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
+    'goal', 'goalSum', 'activeOutfit', 'friendInvites', 'analytics',
   ];
   const lastSyncRef = useRef('');
   const syncTimerRef = useRef(null);
 
   useEffect(() => {
-    if (auth !== 'ok' || !hasHydrated || !userData) return;
+    // Пока снимок /api/me этой сессии не применён, PUT не отправляем:
+    // иначе старый IndexedDB мог бы перезаписать серверный прогресс.
+    if (auth !== 'ok' || !hasHydrated || !userData || !serverStateAppliedRef.current) return;
     const snapshot = {};
     for (const k of SYNC_FIELDS) if (userData[k] !== undefined) snapshot[k] = userData[k];
     const serialized = JSON.stringify(snapshot);

@@ -34,11 +34,11 @@ const codeOf = (fn) => {
 
 test('покупка: списывает деньги, создаёт строку с человеческим именем', () => {
   const s = applyTradeToState(fresh(), { ticker: 'gazp', side: 'buy', qty: 2, price: 100.4, name: 'Газпром' });
-  assert.equal(s.balance, START_BALANCE - 200);
-  assert.deepEqual(s.portfolioStocks, [{ ticker: 'GAZP', name: 'Газпром', price: 100, qty: 2 }]);
+  assert.equal(s.balance, 799.2);
+  assert.deepEqual(s.portfolioStocks, [{ ticker: 'GAZP', name: 'Газпром', price: 100.4, qty: 2 }]);
   assert.equal(holdingQty(s.portfolioStocks, 'GAZP'), 2);
-  assert.equal(s.portfolio, 200);
-  assert.equal(s.investedTotal, 200);
+  assert.equal(s.portfolio, 200.8);
+  assert.equal(s.investedTotal, 200.8);
   assert.equal(s.deals, 1);
 });
 

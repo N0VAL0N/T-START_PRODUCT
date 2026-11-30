@@ -1,6 +1,6 @@
 // ===== useMarket: загрузка рынка + фильтры + ленивая подгрузка =====
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchQuotes, fetchShares } from '../services/invest';
+import { fetchQuotes, fetchShares, fetchRisk } from '../services/invest';
 import { useUserStore } from '../store/userStore';
 import { FIRST_TIME, BLUECHIP, DIVIDEND, RU_TICKERS, sectorById } from '../data/marketFilters';
 
@@ -19,6 +19,8 @@ export function useMarket({ userData } = {}) {
   const [sector, setSector] = useState(null);
 
   const [allTickers, setAllTickers] = useState([]);
+  const [risksMap, setRisksMap] = useState({});
+  const riskRequestedRef = useRef(new Set());
   const cachedQuotes = useUserStore((s) => s.quotes);
   const setStoreQuotes = useUserStore((s) => s.setQuotes);
   const [pricesMap, setPricesMap] = useState(() => (cachedQuotes && typeof cachedQuotes === 'object' ? cachedQuotes : {}));
@@ -89,6 +91,37 @@ export function useMarket({ userData } = {}) {
   }, [loadPrices]);
 
   useEffect(() => {
+    // Риск грузим только для видимых бумаг и только один раз на тикер.
+    // 90 дней свечей * 30 тикеров в одном запросе не успевали на Vercel.
+    if (!pricesSettled || !allTickers.length) return undefined;
+    let cancelled = false;
+    const need = allTickers
+      .slice(0, visibleCount)
+      .map((s) => s.ticker)
+      .filter((t) => !riskRequestedRef.current.has(t));
+    if (!need.length) return undefined;
+    need.forEach((t) => riskRequestedRef.current.add(t));
+    (async () => {
+      for (let i = 0; i < need.length; i += 3) {
+        const chunk = need.slice(i, i + 3);
+        try {
+          const risks = await fetchRisk(chunk);
+          if (cancelled || !risks.length) continue;
+          setRisksMap((prev) => {
+            const next = { ...prev };
+            risks.forEach((r) => { if (r?.ticker) next[r.ticker] = r; });
+            return next;
+          });
+        } catch {
+          // Не смогли — оставляем «риск н/д», не выдумываем «Умеренный».
+          chunk.forEach((t) => riskRequestedRef.current.delete(t));
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [pricesSettled, allTickers, visibleCount]);
+
+  useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting && !isLoadingRef.current) {
@@ -111,12 +144,15 @@ export function useMarket({ userData } = {}) {
   const displayStocks = useMemo(() => {
     let list = allTickers.map((t) => {
       const priceData = pricesMap[t.ticker];
+      const riskData = risksMap[t.ticker];
       return {
         ...t,
         ...priceData,
         price: priceData?.price ?? null,
         change: priceData?.change ?? null,
-        riskLevel: priceData?.riskLevel || 'Умеренный',
+        // Нет оценки — null («риск н/д»), а не выдуманный «Умеренный».
+        riskLevel: riskData?.riskLevel ?? null,
+        riskNote: riskData?.riskNote ?? null,
       };
     });
 
@@ -146,7 +182,7 @@ export function useMarket({ userData } = {}) {
     if (preset === 'first_time') list = [...list].sort((a, b) => FIRST_TIME.indexOf(a.ticker) - FIRST_TIME.indexOf(b.ticker));
 
     return list.slice(0, visibleCount);
-  }, [allTickers, pricesMap, pricesSettled, onlyRu, priceMax, preset, sector, activeFilter, query, userData, visibleCount]);
+  }, [allTickers, pricesMap, risksMap, pricesSettled, onlyRu, priceMax, preset, sector, activeFilter, query, userData, visibleCount]);
 
   const busy = loading || refreshing;
 

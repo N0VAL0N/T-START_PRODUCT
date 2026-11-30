@@ -6,9 +6,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { STOCK_EXAM, EXAM_PASS_SCORE } from '../../src/data/exam.js';
+import { scoreExam } from '../exam.mjs';
 
 const story = JSON.parse(readFileSync(new URL('../../src/data/story.json', import.meta.url), 'utf8'));
 const chapterIds = new Set(story.chapters.map((c) => c.id));
+
+test('scoreExam: без ошибок — passed, с ошибкой/неполным списком — нет', () => {
+  const correct = STOCK_EXAM.map((q) => q.correct);
+  const all = scoreExam(correct);
+  assert.equal(all.passed, true);
+  assert.equal(all.score, STOCK_EXAM.length);
+
+  const oneWrong = [...correct];
+  oneWrong[0] = (oneWrong[0] + 1) % STOCK_EXAM[0].options.length;
+  const failed = scoreExam(oneWrong);
+  assert.equal(failed.passed, false);
+  assert.equal(failed.score, STOCK_EXAM.length - 1);
+
+  assert.equal(scoreExam(correct.slice(0, -1)).passed, false, 'неполный список не сдаёт');
+  assert.equal(scoreExam(null).passed, false);
+  assert.equal(scoreExam(['x', ...correct.slice(1)]).score, STOCK_EXAM.length - 1);
+});
 
 test('экзамен: вопросы валидны, ответы и ссылки на уроки существуют', () => {
   assert.ok(STOCK_EXAM.length > 3, 'вопросов должно быть больше трёх');

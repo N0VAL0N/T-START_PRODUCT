@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Client } from 'pg';
 import { createConfig } from '../config.mjs';
+import { STOCK_EXAM } from '../../src/data/exam.js';
 
 const SERVER_DIR = fileURLToPath(new URL('..', import.meta.url));
 const cfg = createConfig(fileURLToPath(new URL('../..', import.meta.url)));
@@ -150,12 +151,27 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
       'GET /api/me бэкфиллит базу доходности из журнала deposits',
     );
 
-    // Прогресс (главы/экзамен) живёт в БД и возвращается при новом входе.
+    // Прогресс (главы) живёт в БД и возвращается при новом входе.
+    // examPassed клиентом не принимается: только серверная проверка ответов.
     r = await call('/api/state', { method: 'PUT', body: { chaptersDone: [1, 2, 3], examPassed: true } });
+    assert.equal(r.status, 403, 'examPassed нельзя нарисовать через PUT /api/state');
+    assert.equal(r.json.error, 'FORBIDDEN_FIELD');
+    r = await call('/api/state', { method: 'PUT', body: { chaptersDone: [1, 2, 3] } });
     assert.equal(r.status, 200);
+
+    const wrongAnswers = STOCK_EXAM.map(() => 0);
+    r = await call('/api/exam/submit', { method: 'POST', body: { answers: wrongAnswers } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.passed, wrongAnswers.every((a, i) => a === STOCK_EXAM[i].correct), 'сервер сверяет ответы');
+    const correctAnswers = STOCK_EXAM.map((q) => q.correct);
+    r = await call('/api/exam/submit', { method: 'POST', body: { answers: correctAnswers } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.passed, true);
+    assert.equal(r.json.score, STOCK_EXAM.length);
+
     r = await call('/api/me');
     assert.deepEqual(r.json.state.chaptersDone, [1, 2, 3], 'главы сохранены на сервере');
-    assert.equal(r.json.state.examPassed, true, 'экзамен сохранён на сервере');
+    assert.equal(r.json.state.examPassed, true, 'экзамен сохранён после проверки ответов');
 
     r = await call('/api/state', { method: 'PUT', body: { balance: 999999 } });
     assert.equal(r.status, 403);

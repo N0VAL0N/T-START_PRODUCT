@@ -28,6 +28,9 @@ export const logout = () => call('/auth/logout', { method: 'POST' });
 export const getMe = () => call('/me');
 export const putState = (patch) => call('/state', { method: 'PUT', body: patch });
 
+// Экзамен проверяется на сервере: клиент присылает только индексы ответов.
+export const submitExam = (answers) => call('/exam/submit', { method: 'POST', body: { answers } });
+
 // История сделок текущего пользователя (пагинация по beforeId — id последней
 // загруженной операции). Возвращает { trades, summary, nextCursor }.
 export const getTrades = ({ limit = 30, beforeId = null } = {}) => {

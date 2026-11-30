@@ -34,7 +34,7 @@ test('aggregateHoldings: сливает дубли и считает средн�
   const gazp = holdings.find((h) => h.ticker === 'GAZP');
   assert.equal(gazp.qty, 3);
   assert.equal(gazp.invested, 400);
-  assert.equal(gazp.avgPrice, 133);          // round(400 / 3)
+  assert.equal(gazp.avgPrice, 133.33);       // 400 / 3 с копейками
   assert.equal(gazp.name, 'Газпром');
   assert.equal(holdings.find((h) => h.ticker === 'SBER').invested, 1000);
 });

@@ -19,11 +19,18 @@ export const QUEST_REWARD = 1000;
 // Покупка идёт по рыночной цене, продажа — по цене за вычетом этого расхода.
 export const SELL_SPREAD_RATE = 0.003;
 
+/** Деньги храним в рублях с копейками, без промежуточного округления до рубля. */
+export function roundMoney(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+
 /** Цена исполнения продажи: рыночная цена с уже включёнными расходами. */
 export function sellExecutionPrice(marketPrice) {
-  const p = Math.round(Number(marketPrice));
+  const p = roundMoney(marketPrice);
   if (!Number.isFinite(p) || p <= 0) return 0;
-  return Math.max(1, Math.floor(p * (1 - SELL_SPREAD_RATE)));
+  return Math.max(1, roundMoney(p * (1 - SELL_SPREAD_RATE)));
 }
 
 // Поля, которые клиент присылает сам: прогресс, настройки, локальная аналитика.
@@ -31,16 +38,17 @@ export function sellExecutionPrice(marketPrice) {
 export const CLIENT_STATE_KEYS = [
   'name', 'bio', 'avatar',
   'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
-  'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
-  'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
+  'goal', 'goalSum', 'activeOutfit',
+  'friendInvites', 'analytics',
 ];
 
-// Поля, которыми распоряжается только сервер (сделки/пополнения/песочница).
+// Поля, которыми распоряжается только сервер (сделки/пополнения/песочница,
+// экзамен после проверки ответов, режим счёта, место в турнире).
 // Попытка прислать их в PUT /api/state → 403 FORBIDDEN_FIELD.
 export const SERVER_STATE_KEYS = [
   'balance', 'portfolio', 'portfolioStocks', 'deals', 'profitability',
   'realizedPnl', 'investedTotal', 'depositedTotal', 'unlockedOutfits',
-  'sandboxAccountId',
+  'sandboxAccountId', 'examPassed', 'accountMode', 'cardMask', 'tournamentBestPlace',
 ];
 
 // Правила нарядов — зеркало src/data/outfits.js.
@@ -52,7 +60,6 @@ const OUTFIT_RULES = [
   { id: 'trader', type: 'deals', min: 1 },
   { id: 'winter', type: 'portfolio', min: 500 },
   { id: 'smart', type: 'chaptersCount', min: 3 },
-  { id: 'champion', type: 'tournamentWin' },
 ];
 export const OUTFIT_IDS = OUTFIT_RULES.map((r) => r.id);
 
@@ -156,13 +163,7 @@ export function sanitizeClientPatch(input) {
   }
   if ('goal' in input) out.goal = str(input.goal, 120) || 'Накопить на мечту';
   if ('goalSum' in input) out.goalSum = Math.min(1e9, Math.max(0, Math.round(num(input.goalSum))));
-  if ('accountMode' in input) out.accountMode = input.accountMode === 'real' ? 'real' : 'sandbox';
-  if ('cardMask' in input) out.cardMask = input.cardMask == null ? null : str(input.cardMask, 32) || null;
   if ('activeOutfit' in input) out.activeOutfit = str(input.activeOutfit, 32) || 'default';
-  if ('tournamentBestPlace' in input) {
-    const place = int(input.tournamentBestPlace, 0, 1000, 0);
-    out.tournamentBestPlace = place >= 1 ? place : null;
-  }
   if ('friendInvites' in input) {
     out.friendInvites = (Array.isArray(input.friendInvites) ? input.friendInvites : [])
       .slice(0, 200)
@@ -172,8 +173,6 @@ export function sanitizeClientPatch(input) {
       .filter((f) => f.name);
   }
   if ('analytics' in input) out.analytics = capAnalytics(input.analytics);
-  // Экзамен по акции: пройден или нет. Одно поле вместо ручного «дочитывания» глав.
-  if ('examPassed' in input) out.examPassed = input.examPassed === true;
 
   return out;
 }
@@ -207,27 +206,27 @@ export function normalizeEconomy(data) {
       return {
         ticker,
         name: str(s?.name, 80) || ticker,
-        price: Math.max(0, Math.round(num(s?.price))),
+        price: Math.max(0, roundMoney(s?.price)),
         qty: int(s?.qty, 1, 1e6, 1),
       };
     })
     .filter((s) => /^[A-Z]{1,10}$/.test(s.ticker));
 
-  const portfolio = stocks.reduce((sum, s) => sum + s.price * s.qty, 0);
-  const investedTotal = Math.max(Math.round(num(d.investedTotal)), Math.round(portfolio));
-  const realizedPnl = Math.round(num(d.realizedPnl));
+  const portfolio = roundMoney(stocks.reduce((sum, s) => sum + s.price * s.qty, 0));
+  const investedTotal = Math.max(roundMoney(d.investedTotal), portfolio);
+  const realizedPnl = roundMoney(d.realizedPnl);
   // Сумма пополнений (стартовый капитал + /api/deposit) — знаменатель доходности.
   // Сделками она не меняется, поэтому после полной продажи позиций метрика
   // не обнуляется, в отличие от расчёта от investedTotal.
-  const depositedTotal = Math.max(0, Math.round(num(d.depositedTotal)));
+  const depositedTotal = Math.max(0, roundMoney(d.depositedTotal));
   // У старых профилей поля depositedTotal нет — считаем как раньше, от себестоимости.
   const profitBase = depositedTotal > 0 ? depositedTotal : investedTotal;
 
   return {
     ...d,
-    balance: d.balance == null ? START_BALANCE : Math.max(0, Math.round(num(d.balance))),
+    balance: d.balance == null ? START_BALANCE : Math.max(0, roundMoney(d.balance)),
     portfolioStocks: stocks,
-    portfolio: Math.round(portfolio),
+    portfolio,
     deals: Math.max(0, Math.floor(num(d.deals))),
     investedTotal,
     realizedPnl,
@@ -243,14 +242,14 @@ export function normalizeEconomy(data) {
 export function pickEconomy(data) {
   const d = data || {};
   return {
-    balance: Math.round(num(d.balance)),
-    portfolio: Math.round(num(d.portfolio)),
+    balance: roundMoney(d.balance),
+    portfolio: roundMoney(d.portfolio),
     portfolioStocks: Array.isArray(d.portfolioStocks) ? d.portfolioStocks : [],
     deals: Math.max(0, Math.floor(num(d.deals))),
     profitability: num(d.profitability),
-    realizedPnl: Math.round(num(d.realizedPnl)),
-    investedTotal: Math.round(num(d.investedTotal)),
-    depositedTotal: Math.max(0, Math.round(num(d.depositedTotal))),
+    realizedPnl: roundMoney(d.realizedPnl),
+    investedTotal: roundMoney(d.investedTotal),
+    depositedTotal: Math.max(0, roundMoney(d.depositedTotal)),
     unlockedOutfits: deriveOutfits(d),
   };
 }
@@ -270,7 +269,7 @@ export function applyTradeToState(data, { ticker, side, qty, price, name = '' } 
   if (!Number.isFinite(q) || q < 1 || q > MAX_SHARES_PER_TRADE) {
     throw apiError('BAD_QTY', `Количество — целое от 1 до ${MAX_SHARES_PER_TRADE} шт.`);
   }
-  const p = Math.round(Number(price));
+  const p = roundMoney(price);
   if (!Number.isFinite(p) || p <= 0) {
     throw apiError('NO_PRICE', `Нет актуальной цены по ${t}. Попробуй позже.`);
   }
@@ -279,19 +278,19 @@ export function applyTradeToState(data, { ticker, side, qty, price, name = '' } 
   const state = normalizeEconomy(data);
   const stocks = [...state.portfolioStocks];
   const idx = stocks.findIndex((x) => x.ticker === t);
-  const cost = p * q;
+  const cost = roundMoney(p * q);
 
   if (side === 'buy') {
     if (state.balance < cost) {
-      throw apiError('INSUFFICIENT_FUNDS', `Не хватает ${cost - state.balance} ₽.`, 400, {
-        body: { cost, balance: state.balance, needed: cost - state.balance },
+      throw apiError('INSUFFICIENT_FUNDS', `Не хватает ${roundMoney(cost - state.balance)} ₽.`, 400, {
+        body: { cost, balance: state.balance, needed: roundMoney(cost - state.balance) },
       });
     }
     if (idx >= 0) {
       const row = stocks[idx];
       const total = row.qty + q;
       // price в строке — средняя цена покупки (себестоимость), не текущая котировка
-      row.price = Math.round((row.price * row.qty + cost) / total);
+      row.price = roundMoney((row.price * row.qty + cost) / total);
       row.qty = total;
     } else {
       // Без этой проверки normalizeEconomy молча срезал бы лишние строки:
@@ -301,14 +300,14 @@ export function applyTradeToState(data, { ticker, side, qty, price, name = '' } 
       }
       stocks.push({ ticker: t, name: name || t, price: p, qty: q });
     }
-    state.balance -= cost;
-    state.investedTotal += cost;
+    state.balance = roundMoney(state.balance - cost);
+    state.investedTotal = roundMoney(state.investedTotal + cost);
   } else {
     if (idx < 0 || stocks[idx].qty < q) throw apiError('NOT_ENOUGH_SHARES', 'Не хватает бумаг на счёте.');
     const row = stocks[idx];
-    state.balance += cost;
-    state.realizedPnl += cost - row.price * q;
-    state.investedTotal = Math.max(0, state.investedTotal - row.price * q);
+    state.balance = roundMoney(state.balance + cost);
+    state.realizedPnl = roundMoney(state.realizedPnl + cost - row.price * q);
+    state.investedTotal = Math.max(0, roundMoney(state.investedTotal - row.price * q));
     row.qty -= q;
     if (row.qty <= 0) stocks.splice(idx, 1);
   }

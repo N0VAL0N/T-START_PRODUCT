@@ -36,6 +36,12 @@ export default function Auth({ onAuthed }) {
     try {
       const fn = isRegister ? register : login;
       const data = await fn(username, password);
+      const prevServerUser = useUserStore.getState().serverUser;
+      const resetAccount = useUserStore.getState().resetAccount;
+      if (prevServerUser?.id && prevServerUser.id !== data.user?.id) {
+        // Другой аккаунт на этом браузере: чужой IndexedDB-кэш не используем.
+        resetAccount();
+      }
       setUser(data.user);
       setOnboardingDone();
 
@@ -47,9 +53,9 @@ export default function Auth({ onAuthed }) {
       } catch { /* если не удалось — работаем локально */ }
 
       if (serverState) {
-        // У аккаунта уже есть прогресс — восстанавливаем его (в т.ч. на новом устройстве).
+        // Серверный снимок — база. Старый локальный профиль не подмешиваем:
+        // иначе аватар/друзья/цель предыдущего аккаунта перетекали бы в новый.
         setUserData({
-          ...(useUserStore.getState().userData || {}),
           name: data.user?.username || username,
           ...serverState,
         });

@@ -15,7 +15,12 @@ export function createInvest({ httpsJson, config }) {
 
     const sharesCache = new Map();
   const quotesCache = new Map();
+  // Риск считаем отдельно от цены: 90 дней свечей на каждый тикер в одном
+  // запросе каталога не помещаются в лимит Vercel. Кэш — 6 часов.
+  const riskCache = new Map();
   let allSharesCache = { at: 0, list: [] };
+  const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
+  const RISK_TTL_MS = 6 * 60 * 60 * 1000;
   // accountId персональной песочницы на каждого пользователя (ключ — userKey).
   // Раньше была ОДНА глобальная переменная → все юзеры делили один счёт. Теперь — у каждого свой.
   const accountByUser = new Map();
@@ -35,6 +40,8 @@ export function createInvest({ httpsJson, config }) {
             const item = {
         ticker: key, name: i.name || key, uid: i.uid, figi: i.figi,
         lot: Number(i.lot || 1), classCode: i.classCode || null, currency: i.currency || 'rub',
+        // brand нужен блоку «О компании»: без него GetBrandBy вызывать нечем.
+        brand: i.brand || null,
         apiTradeAvailableFlag: i.apiTradeAvailableFlag !== false,
       };
       const prev = byTicker.get(key);
@@ -47,17 +54,25 @@ export function createInvest({ httpsJson, config }) {
 
   async function getShare(ticker) {
     const key = ticker.toUpperCase();
-    if (sharesCache.has(key)) return sharesCache.get(key);
+    const cached = sharesCache.get(key);
+    if (cached && Date.now() - cached.at < SHARE_TTL_MS) return cached.share;
     try {
       const all = await getAllShares();
       const found = all.find(s => s.ticker === key);
-      if (found) { sharesCache.set(key, found); return found; }
+      if (found) {
+        sharesCache.set(key, { at: Date.now(), share: found });
+        return found;
+      }
     } catch {}
     const data = await investCall('InstrumentsService/ShareBy', { idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'TQBR', id: key });
     const inst = data?.instrument;
     if (!inst) throw new Error(`INSTRUMENT_NOT_FOUND: ${key}`);
-    const share = { ticker: inst.ticker || key, uid: inst.uid, figi: inst.figi, lot: Number(inst.lot || 1), name: inst.name || key, classCode: inst.classCode || 'TQBR' };
-    sharesCache.set(key, share);
+    const share = {
+      ticker: inst.ticker || key, uid: inst.uid, figi: inst.figi,
+      lot: Number(inst.lot || 1), name: inst.name || key, classCode: inst.classCode || 'TQBR',
+      brand: inst.brand || null,
+    };
+    sharesCache.set(key, { at: Date.now(), share });
     return share;
   }
 
@@ -90,6 +105,16 @@ export function createInvest({ httpsJson, config }) {
     }
   }
 
+  async function getRisk(ticker) {
+    const key = ticker.toUpperCase();
+    const cached = riskCache.get(key);
+    if (cached && Date.now() - cached.at < RISK_TTL_MS) return cached.data;
+    const share = await getShare(key);
+    const data = await computeRisk(share.uid || share.figi);
+    riskCache.set(key, { at: Date.now(), data });
+    return data;
+  }
+
   async function getQuote(ticker) {
     const key = ticker.toUpperCase();
     const cached = quotesCache.get(key);
@@ -105,8 +130,17 @@ export function createInvest({ httpsJson, config }) {
       const open = d?.candles?.[0] ? fromQ(d.candles[0].open) : null;
       if (price != null && open) change = Number((((price - open) / open) * 100).toFixed(2));
     } catch { change = null; }
-    const risk = await computeRisk(instrumentId);
-    const quote = { ticker: share.ticker, name: share.name, price: price != null ? Math.round(price) : null, priceExact: price, change, lot: share.lot, ...risk };
+    // Риск НЕ считаем синхронно с ценой: он догружается отдельной ручкой и
+    // кэшируется на 6 часов. Если оценки ещё нет — честный null, не «Умеренный».
+    const riskCached = riskCache.get(key);
+    const risk = riskCached && Date.now() - riskCached.at < RISK_TTL_MS
+      ? riskCached.data
+      : { riskLevel: null, volatility: null, maxDrawdown: null, riskNote: null };
+    const quote = {
+      ticker: share.ticker, name: share.name,
+      price: price != null ? Math.round(price) : null, priceExact: price,
+      change, lot: share.lot, ...risk,
+    };
     quotesCache.set(key, { at: Date.now(), data: quote });
     return quote;
   }
@@ -125,27 +159,24 @@ export function createInvest({ httpsJson, config }) {
   }
 
   // Разовое пополнение при СОЗДАНИИ счёта. Дальше деньги приходят только через
-  // /api/deposit (единый журнал + дневной лимит). Раньше здесь было авто-пополнение
-  // при каждом обращении: баланс < 1000 ₽ → снова 100 000 ₽ = бесконечные деньги.
+  // /api/deposit (единый журнал + дневной лимит). Автопополнения нет ни для
+  // персонального, ни для фиксированного счёта: иначе баланс можно наращивать
+  // бесконечно, просто обнуляя его.
   const OPEN_GRANT_RUB = Number(config.SANDBOX_OPEN_GRANT_RUB ?? config.ENV.SANDBOX_OPEN_GRANT_RUB ?? 100000);
-
-  async function ensureSandboxFunds(accountId, { minRub = 1000, topUpRub = 100000, allowTopUp = false } = {}) {
-    const bal = await getRubBalance(accountId);
-    if (allowTopUp && bal < minRub) {
-      await investCall('SandboxService/SandboxPayIn', { accountId, amount: { currency: 'rub', units: String(topUpRub), nano: 0 } });
-      return { toppedUp: true, balance: bal };
-    }
-    return { toppedUp: false, balance: bal };
-  }
 
     // Открывает (или возвращает уже открытый) ПЕРСОНАЛЬНЫЙ счёт песочницы для userKey.
   // Ключ userKey = id пользователя (или стабильный clientId для анонимов).
-  async function openSandbox(userKey = 'anon') {
-    // Если в env зафиксирован один счёт — используем его (демо-режим, общий).
-    // Только в этом режиме допустимо авто-пополнение (иначе демо «умирает» без денег).
+  // existingAccountId — счёт, уже сохранённый в user_state/sandbox_accounts:
+  // после cold start его нельзя терять и создавать новый с грантом.
+  async function openSandbox(userKey = 'anon', existingAccountId = null) {
+    if (existingAccountId) {
+      accountByUser.set(userKey, existingAccountId);
+      return existingAccountId;
+    }
+    // Если в env зафиксирован один счёт — используем его (демо-режим).
+    // Пополнения здесь больше нет: фиксированный счёт тоже не «печатает» деньги.
     if (FIXED_ACCOUNT_ID) {
       accountByUser.set(userKey, FIXED_ACCOUNT_ID);
-      await ensureSandboxFunds(FIXED_ACCOUNT_ID, { allowTopUp: true });
       return FIXED_ACCOUNT_ID;
     }
     const cached = accountByUser.get(userKey);
@@ -227,8 +258,8 @@ export function createInvest({ httpsJson, config }) {
   }
 
   return {
-    investCall, getAllShares, getShare, getLastPrice, computeRisk, getQuote,
-    listSandboxAccounts, getRubBalance, ensureSandboxFunds, openSandbox,
+    investCall, getAllShares, getShare, getLastPrice, computeRisk, getRisk, getQuote,
+    listSandboxAccounts, getRubBalance, openSandbox,
     sandboxPayIn, getPortfolio, resolveTradeableShare, getCandles, getBrand,
     getTradableShares, fixedAccountId: FIXED_ACCOUNT_ID,
   };

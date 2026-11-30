@@ -103,7 +103,7 @@ export default function Portfolio({ userData }) {
                 </div>
 
                 <div className="mt-3 flex items-center justify-between gap-2">
-                  <RiskPill level={q?.riskLevel || r.riskLevel || 'Умеренный'} variant="dot" />
+                  <RiskPill level={q?.riskLevel || r.riskLevel} variant="dot" />
                   <div className="flex gap-2">
                     <button
                       onClick={() => navigate(`/buy/${r.ticker}`)}

@@ -35,6 +35,11 @@ export function createConfig(root) {
     // --- Аккаунты/БД (Vercel Postgres / Neon) ---
     // Приоритет: DATABASE_URL, иначе Neon-набор POSTGRES_* (Vercel сам их подставляет).
     DATABASE_URL: ENV.DATABASE_URL || ENV.POSTGRES_URL || ENV.DATABASE_URL_UNPOOLED || null,
+    // Проверка сертификата Postgres включена по умолчанию. Для локальной отладки
+    // можно явно выключить (TSTART_DB_INSECURE_TLS=1), а CA провайдера передать
+    // в DATABASE_CA_CERT (содержимое PEM, \n можно оставить буквальными).
+    DB_INSECURE_TLS: ENV.TSTART_DB_INSECURE_TLS === '1',
+    DB_CA_CERT: ENV.DATABASE_CA_CERT ? String(ENV.DATABASE_CA_CERT).replace(/\\n/g, '\n') : null,
         // Секрет для подписи сессионных JWT. Нет секрета — аккаунты выключены (fail-closed).
     JWT_SECRET: ENV.JWT_SECRET || null,
     // Ключ-пароль для перехода в REAL-режим (реальный портфель). Задаётся в ENV (Vercel).

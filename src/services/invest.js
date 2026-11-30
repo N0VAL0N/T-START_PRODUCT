@@ -36,6 +36,32 @@ export async function openSandboxAccount() {
 }
 
 /**
+ * Подтвердить уже подготовленную сервером заявку по её id.
+ * Не создаёт новую строку orders и не отправляет второй рыночный ордер.
+ */
+export async function confirmPreparedOrder(accountId, orderId) {
+  return call('/invest/confirm', { accountId, orderId });
+}
+
+/** Поставить подготовленную заявку в очередь (без автоматического воркера). */
+export async function queuePreparedOrder(orderId) {
+  return call('/invest/queue', { orderId });
+}
+
+/** Отменить подготовленную/поставленную в очередь заявку. */
+export async function cancelPreparedOrder(orderId) {
+  return call('/invest/cancel', { orderId });
+}
+
+/**
+ * Подготовить заявку без исполнения (PENDING_CONFIRM).
+ * qty — штуки; сервер проверит кратность лоту до любой сделки.
+ */
+export async function prepareBrokerOrder(accountId, { ticker, qty, direction = 'BUY' }) {
+  return call('/invest/order', { accountId, ticker, qty, direction, confirm: false });
+}
+
+/**
  * Сделка по тикеру.
  * confirm=false → заявка только готовится (сохраняется на бэке как PENDING_CONFIRM).
  * confirm=true  → немедленная попытка исполнения (если не вышло — заявка QUEUED).
@@ -63,6 +89,20 @@ export async function fetchQuotes(tickers) {
   if (!res.ok) throw new Error(`QUOTES_ERROR_${res.status}`);
   const data = await res.json();
   return data.quotes || [];
+}
+
+/**
+ * Оценка риска отдельно от цены. Каталог сначала показывает цены, затем
+ * догружает риск (90 дней свечей на тикер) с длинным кэшем на сервере.
+ */
+export async function fetchRisk(tickers) {
+  const list = Array.isArray(tickers) ? tickers.filter(Boolean) : [];
+  if (!list.length) return [];
+  const qs = `?tickers=${encodeURIComponent(list.join(','))}`;
+  const res = await fetch(`${API}/risk${qs}`);
+  if (!res.ok) throw new Error(`RISK_ERROR_${res.status}`);
+  const data = await res.json();
+  return data.risks || [];
 }
 
 /**

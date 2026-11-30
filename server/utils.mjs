@@ -22,6 +22,6 @@ export async function httpJson(url, { method = 'GET', headers = {}, body } = {})
 export function sanitizeHistory(history) {
   if (!Array.isArray(history)) return [];
   return history.slice(-30)
-    .filter(m => m && (m.role === 'user' || m.role === 'assistant' || m.role === 'system'))
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant'))
     .map(m => ({ role: m.role, content: String(m.content ?? '').slice(0, 4000) }));
 }
