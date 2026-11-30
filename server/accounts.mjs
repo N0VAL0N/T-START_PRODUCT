@@ -359,7 +359,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
       [user.id],
     );
-    // Награда за задание — одноразовая: отметка живёт в user_state (клиенту недоступна).
+    // Приветственный бонус за первый урок — одноразовый: отметка живёт в user_state (клиенту недоступна).
     const us = await query('SELECT data FROM user_state WHERE user_id = $1', [user.id]);
     const questClaimed = Boolean(us.rows[0]?.data?.questClaimed);
     const used = Number(res.rows[0]?.used || 0);
@@ -376,7 +376,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!enabled) return disabled();
     const user = await currentUser(req);
     if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы пополнить счёт.' } };
-    // Награду за задание сумму клиент не выбирает: сервер всегда начисляет QUEST_REWARD.
+    // Сумму бонуса за первый урок клиент не выбирает: сервер всегда начисляет QUEST_REWARD.
     const isQuest = reason === 'quest';
     const value = isQuest ? QUEST_REWARD : Math.round(Number(amount));
     if (!Number.isFinite(value) || value <= 0) return { status: 400, body: { error: 'BAD_AMOUNT', message: 'Сумма должна быть больше нуля.' } };
@@ -391,9 +391,9 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         // не проскочили лимит и не потеряли одно из начислений.
         const cur = await client.query('SELECT data FROM user_state WHERE user_id = $1 FOR UPDATE', [user.id]);
         const data = normalizeEconomy(cur.rows[0]?.data || { balance: START_BALANCE });
-        // Повторный клейм награды — 409 и НИКАКИХ начислений (было: печатали деньги).
+        // Повторный клейм бонуса — 409 и НИКАКИХ начислений (было: печатали деньги).
         if (isQuest && data.questClaimed) {
-          throw apiError('QUEST_ALREADY_CLAIMED', 'Награда за задание уже получена.', 409, {
+          throw apiError('QUEST_ALREADY_CLAIMED', 'Приветственный бонус уже получен.', 409, {
             body: { questClaimed: true, amount: QUEST_REWARD },
           });
         }

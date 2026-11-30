@@ -1,10 +1,16 @@
 import { useState } from 'react';
-import { GraduationCap, X, Check, RotateCcw, ArrowRight, Loader2 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { GraduationCap, X, Check, RotateCcw, ArrowRight, Loader2, BookOpen, AlertCircle } from 'lucide-react';
 import { STOCK_EXAM, EXAM_PASS_SCORE } from '../data/exam';
+import { CHAPTERS } from '../data/chapters';
 
 // Экзамен по акции (мини-тест в карточке бумаги).
-// Успешная сдача открывает все блоки карточки и кнопки торговли без путешествия.
+// Успешная сдача открывает блоки карточки и кнопки торговли. Если есть ошибки —
+// показываем разбор: свой ответ, правильный ответ и ссылку на урок в путешествии.
+const lessonTitle = (id) => CHAPTERS.find((c) => c.id === id)?.title || 'Урок в путешествии';
+
 export default function StockExam({ open, onClose, onPass }) {
+  const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState([]);
   const [finished, setFinished] = useState(false);
@@ -17,6 +23,10 @@ export default function StockExam({ open, onClose, onPass }) {
   const selected = answers[step];
   const score = answers.reduce((n, a, i) => n + (a === STOCK_EXAM[i]?.correct ? 1 : 0), 0);
   const passed = score >= EXAM_PASS_SCORE;
+  const wrongAnswers = finished
+    ? STOCK_EXAM.map((q, index) => ({ q, index, answer: answers[index] }))
+      .filter(({ q, answer }) => answer !== q.correct)
+    : [];
 
   const restart = () => {
     setStep(0);
@@ -56,6 +66,13 @@ export default function StockExam({ open, onClose, onPass }) {
     onClose?.();
   };
 
+  // Ссылка на урок: закрываем экзамен и открываем нужную главу в путешествии.
+  // Deep-link работает и для ещё не пройденных глав — учиться можно в любой момент.
+  const goToLesson = (lessonId) => {
+    close();
+    navigate(`/story?chapter=${lessonId}`);
+  };
+
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -75,7 +92,7 @@ export default function StockExam({ open, onClose, onPass }) {
             <>
               <div className="flex items-center justify-between text-xs text-gray-500 mb-3">
                 <span>Вопрос {step + 1} из {total}</span>
-                <span>Без ошибок — и все блоки открыты</span>
+                <span>Без ошибок — откроется вся карточка</span>
               </div>
               <div className="h-1.5 rounded-full bg-gray-100 dark:bg-gray-800 mb-4 overflow-hidden">
                 <div
@@ -130,17 +147,55 @@ export default function StockExam({ open, onClose, onPass }) {
               </button>
             </div>
           ) : (
-            <div className="text-center">
-              <p className="text-base font-bold text-gray-900 dark:text-white mb-1">Почти получилось</p>
-              <p className="text-sm text-gray-500 mb-5">
-                Правильных ответов: {score} из {total}. Чтобы открыть блоки, ответь верно на все вопросы — без ошибок.
-              </p>
+            <div>
+              <div className="text-center mb-4">
+                <div className="w-14 h-14 rounded-full bg-red-500/10 flex items-center justify-center mx-auto mb-3">
+                  <AlertCircle size={28} className="text-red-500" />
+                </div>
+                <p className="text-base font-bold text-gray-900 dark:text-white mb-1">Есть ошибки</p>
+                <p className="text-sm text-gray-500">
+                  Правильных ответов: {score} из {total}. Чтобы открыть карточку, нужно ответить без ошибок.
+                  Ниже — разбор: правильный ответ и урок, где можно повторить тему.
+                </p>
+              </div>
+
+              <div className="space-y-2.5 text-left max-h-[42vh] overflow-y-auto pr-1 mb-4">
+                {wrongAnswers.map(({ q, index, answer }) => (
+                  <div
+                    key={q.id}
+                    className="p-3 rounded-xl border border-red-200 dark:border-red-900/40 bg-red-50/60 dark:bg-red-900/10"
+                  >
+                    <p className="text-xs font-bold text-gray-900 dark:text-white">{index + 1}. {q.question}</p>
+                    <p className="text-xs text-red-600 dark:text-red-400 mt-1">
+                      Твой ответ: {answer != null ? q.options[answer] : 'нет ответа'}
+                    </p>
+                    <p className="text-xs text-green-600 dark:text-green-400 mt-1">
+                      Правильно: {q.options[q.correct]}
+                    </p>
+                    {q.explanation && (
+                      <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400 mt-1.5">{q.explanation}</p>
+                    )}
+                    {q.lesson != null && (
+                      <button
+                        onClick={() => goToLesson(q.lesson)}
+                        className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-yellow-600 dark:text-yellow-500 underline"
+                      >
+                        <BookOpen size={13} /> Урок: {lessonTitle(q.lesson)}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
               <button
                 onClick={restart}
                 className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors flex items-center justify-center gap-2"
               >
                 <RotateCcw size={18} /> Попробовать снова
               </button>
+              <p className="text-[11px] text-center text-gray-400 mt-3">
+                Подсматривать ответы можно — главное, чтобы после урока было понятно, почему так.
+              </p>
             </div>
           )}
         </div>

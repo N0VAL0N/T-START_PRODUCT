@@ -93,7 +93,7 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(stateOf(r).balance, 1500);
     assert.equal(stateOf(r).depositedTotal, 1500, 'база доходности = стартовый капитал + пополнение');
 
-    // Награда за задание: одноразовая и фиксированной суммы (сервер её задаёт сам).
+    // Бонус за первый урок: одноразовый и фиксированной суммы (сервер её задаёт сам).
     r = await call('/api/deposit', { method: 'POST', body: { amount: 999999, reason: 'quest' } });
     assert.equal(r.status, 200, `quest: ${r.status} ${JSON.stringify(r.json)}`);
     assert.equal(r.json.amount, 1000, 'сумму квеста клиент не выбирает');

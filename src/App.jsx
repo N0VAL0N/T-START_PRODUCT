@@ -16,6 +16,7 @@ const Profile = lazy(() => import('./pages/Profile'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const Tournament = lazy(() => import('./pages/Tournament'));
 const Portfolio = lazy(() => import('./pages/Portfolio'));
+const AssetDetail = lazy(() => import('./pages/AssetDetail'));
 const Story = lazy(() => import('./pages/Story'));
 const Wardrobe = lazy(() => import('./pages/Wardrobe'));
 const ChatModal = lazy(() => import('./components/ChatModal'));
@@ -352,6 +353,7 @@ export default function App() {
                     <Routes>
                       <Route path="/" element={<Dashboard userData={userData} onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} />} />
                       <Route path="/portfolio" element={<Portfolio userData={userData} />} />
+                      <Route path="/asset/:ticker" element={<AssetDetail userData={userData} activeOutfit={userData?.activeOutfit} />} />
                       <Route path="/market" element={<Market onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} userData={userData} activeOutfit={userData?.activeOutfit} />} />
                       <Route path="/buy/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
                       <Route path="/sell/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />

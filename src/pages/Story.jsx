@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   BookOpen, Lock, Check, ChevronRight, ArrowLeft, 
@@ -15,11 +15,22 @@ import { useUserStore } from '../store/userStore';
 
 export default function Story({ userData, trackEvent, chaptersDone = [], onChapterComplete, onOpenRealAccount }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const activeOutfit = useUserStore((s) => s.userData?.activeOutfit);
   
   const [expanded, setExpanded] = useState(null);
-  const [chapter, setChapter] = useState(null);
-  const [currentNodeId, setCurrentNodeId] = useState(null);
+  // Deep-link из разбора ошибок экзамена: /story?chapter=4 сразу открывает урок.
+  // Ссылка считается явным намерением учиться, поэтому открываем и ещё не
+  // пройденную главу; прогресс по-прежнему засчитывается только за прохождение.
+  // Начальное состояние вычисляем сразу (без setState в эффекте): Story монтируется
+  // заново при переходе с карточки бумаги, поэтому повторный эффект не нужен.
+  const initialChapter = (() => {
+    const raw = new URLSearchParams(location.search).get('chapter');
+    if (!raw) return null;
+    return CHAPTERS.find((c) => c.id === Number(raw)) || null;
+  })();
+  const [chapter, setChapter] = useState(initialChapter);
+  const [currentNodeId, setCurrentNodeId] = useState(initialChapter?.nodes[0]?.id ?? null);
   const [answered, setAnswered] = useState(null);
   const [regState, setRegState] = useState('idle');
   const [regMessage, setRegMessage] = useState('');
@@ -251,7 +262,9 @@ export default function Story({ userData, trackEvent, chaptersDone = [], onChapt
                 </div>
               )}
 
-              {(currentNode.type !== 'question' || answered) && (
+              {/* На вопросе кнопки нет: после ответа ветка переходит сама, а лишняя
+                  «Завершить главу» только путала и не срабатывала. */}
+              {currentNode.type !== 'question' && (
                 <button onClick={handleNext} className="w-full bg-yellow-500 text-black font-bold py-4 rounded-xl hover:bg-yellow-400 transition-colors flex items-center justify-center gap-2 text-lg shadow-[0_0_20px_rgba(250,204,21,0.15)]">
                   {currentNode.next ? 'Дальше' : 'Завершить главу'}
                   <ChevronRight size={22} />

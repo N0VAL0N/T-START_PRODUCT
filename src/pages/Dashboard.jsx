@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil  } from 'lucide-react';
+import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil, ArrowRight } from 'lucide-react';
 import Mascot from '../components/Mascot';
 import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
 import GoalModal from '../components/GoalModal';
 import { useUserStore } from '../store/userStore';
 import { aggregateHoldings } from '../utils/portfolio';
+import { fmtPrice } from '../utils/format';
 
 export default function Dashboard({ userData, onOpenChat, trackEvent }) {
   const navigate = useNavigate();
@@ -17,6 +18,8 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
   const setGoal = useUserStore((s) => s.setGoal);
 
   const holdings = useMemo(() => aggregateHoldings(userData.portfolioStocks), [userData.portfolioStocks]);
+  // На главной — только три бумаги, остальное уходит в портфель по кнопке «Ещё».
+  const visibleHoldings = holdings.slice(0, 3);
 
   // Тикеры для котировок — ТОЛЬКО бумаги из портфеля пользователя.
   const tickers = useMemo(() => holdings.map((h) => h.ticker), [holdings]);
@@ -106,28 +109,51 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
             <p className="text-xs text-gray-500 mb-2">В портфеле:</p>
             <div className="space-y-1">
               {holdings.length > 0 ? (
-                holdings.slice(0, 5).map((h) => {
+                visibleHoldings.map((h) => {
                   const q = byTicker[h.ticker];
-                  const price = q?.priceExact != null ? `${q.priceExact} ₽` : '—';
+                  const unitPrice = q?.priceExact ?? h.avgPrice;
+                  // Показываем стоимость всей позиции, а не цену одной бумаги.
+                  const total = unitPrice != null ? unitPrice * h.qty : null;
                   const change = q?.change;
                   return (
-                    <div key={h.ticker} className="flex justify-between text-xs text-gray-700 dark:text-gray-300">
+                    <button
+                      key={h.ticker}
+                      type="button"
+                      onClick={() => {
+                        trackEvent?.(`Открыт актив ${h.ticker}`);
+                        navigate(`/asset/${h.ticker}`);
+                      }}
+                      title={`Открыть ${h.ticker}: ${h.qty} × ${fmtPrice(unitPrice)}`}
+                      className="w-full flex justify-between text-xs text-gray-700 dark:text-gray-300 rounded-lg px-1 py-1 -mx-1 text-left hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                    >
                       <span>{h.ticker} <span className="text-gray-400">{h.name}</span> <span className="text-gray-400">×{h.qty}</span></span>
-                      <span className="flex items-center gap-2">
-                        <span>{price}</span>
+                      <span className="flex items-center gap-2 shrink-0">
+                        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(total)}</span>
                         {change != null && (
                           <span className={change >= 0 ? 'text-green-500' : 'text-red-500'}>
                             {change >= 0 ? '+' : ''}{change}%
                           </span>
                         )}
                       </span>
-                    </div>
+                    </button>
                   );
                 })
               ) : (
                 <p className="text-xs text-gray-400">Пока пусто. Купи акции через ИИ.</p>
               )}
-              {holdings.length > 5 && <p className="text-[10px] text-gray-500">...и еще {holdings.length - 5}</p>}
+              {holdings.length > visibleHoldings.length && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    trackEvent?.('Открыт портфель');
+                    navigate('/portfolio');
+                  }}
+                  className="w-full flex items-center justify-between text-xs font-bold text-yellow-600 dark:text-yellow-500 rounded-lg px-1 py-1.5 -mx-1 hover:bg-yellow-50 dark:hover:bg-[#2a2416] transition-colors"
+                >
+                  <span>Ещё {holdings.length - visibleHoldings.length} шт. в портфеле</span>
+                  <ArrowRight size={14} />
+                </button>
+              )}
             </div>
           </div>
 

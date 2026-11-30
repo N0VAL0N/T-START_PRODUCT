@@ -6,15 +6,14 @@ import { fetchDepositLimit, requestDeposit } from '../services/invest';
 
 // Модалка пополнения баланса (виртуальные рубли песочницы).
 // Два пути:
-//  1) «Получить за задание» — фикс. награда (если задание доступно);
-//  2) «Ввести свою сумму» — с дневным лимитом (по умолчанию 5000 ₽/день).
+//  1) «Бонус за урок» — приветственный одноразовый бонус за первый пройденный урок;
+//  2) «Своя сумма» — с дневным лимитом (по умолчанию 5000 ₽/день).
 // Лимит проверяется на БЭКЕНДЕ (/api/deposit), здесь — только отображение и UX.
 //
 // onDeposit(amount) вызывается ТОЛЬКО после успешного прохождения серверной проверки.
-// welcomeBonusRupees — награда за квест (задание). Если null — кнопка задания скрыта.
 
 const PRESETS = [500, 1000, 5000];
-const QUEST_REWARD = 1000; // «Получить за задание» — фиксированная награда
+const QUEST_REWARD = 1000; // приветственный бонус за первый урок — фиксированная сумма
 
 export default function DepositModal({ open, onClose, onDeposit, userData = null }) {
   const [custom, setCustom] = useState('');
@@ -51,7 +50,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       .then((s) => {
         if (cancelled) return;
         setStatus(s);
-        // Награда за задание одноразовая: сервер помнит, что уже выдал её.
+        // Приветственный бонус одноразовый: сервер помнит, что уже выдал его.
         setTaskClaimed(Boolean(s?.questClaimed));
       })
       .catch(() => { if (!cancelled) setStatus({ limit: 5000, used: 0, remaining: 5000 }); })
@@ -81,7 +80,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       setDone({ amount: value, remaining: res.remaining });
       setCustom('');
       onDeposit?.(value, res);
-      trackEvent?.(`Пополнение ${reason === 'quest' ? 'за задание' : 'вручную'} на ${value} ₽`);
+      trackEvent?.(`Пополнение ${reason === 'quest' ? 'бонусом за первый урок' : 'вручную'} на ${value} ₽`);
     } catch (e) {
       if (e.code === 'DEPOSIT_LIMIT_EXCEEDED') {
         setStatus((s) => ({ ...(s || { limit }), remaining: e.status?.remaining ?? 0 }));
@@ -95,7 +94,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
     }
   };
 
-  // Награда за задание: сумму задаёт сервер, клейм одноразовый (409 на повтор).
+  // Бонус за первый урок: сумму задаёт сервер, клейм одноразовый (409 на повтор).
   const claimTask = async () => {
     if (taskClaimed || actionRef.current) return;
     actionRef.current = true;
@@ -108,16 +107,16 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       setDone({ amount, remaining: res.remaining });
       setTaskClaimed(true);
       onDeposit?.(amount, res);
-      trackEvent?.(`Получена награда за задание ${amount} ₽`);
+      trackEvent?.(`Получен приветственный бонус за первый урок ${amount} ₽`);
     } catch (e) {
       if (e.code === 'QUEST_ALREADY_CLAIMED') {
         setTaskClaimed(true);
-        setError('Награда за задание уже получена — повторно её не выдают.');
+        setError('Приветственный бонус уже получен — повторно его не выдают.');
       } else if (e.code === 'DEPOSIT_LIMIT_EXCEEDED') {
         setStatus((s) => ({ ...(s || { limit }), remaining: e.status?.remaining ?? 0 }));
         setError(e.message || `Дневной лимит исчерпан. Доступно: ${remaining} ₽.`);
       } else {
-        setError(e.message || 'Не удалось получить награду.');
+        setError(e.message || 'Не удалось получить бонус.');
       }
     } finally {
       actionRef.current = false;
@@ -143,7 +142,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
           onClick={() => { setTab('task'); setError(''); setDone(null); }}
           className={`py-2 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${tab === 'task' ? 'bg-white dark:bg-[#1e1e1e] text-gray-900 dark:text-white shadow' : 'text-gray-500'}`}
         >
-          <Gift size={16} /> За задание
+          <Gift size={16} /> Бонус за урок
         </button>
         <button
           onClick={() => { setTab('own'); setError(''); setDone(null); }}
@@ -170,8 +169,12 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
       {tab === 'task' ? (
         <div>
           <div className="rounded-xl bg-yellow-50 dark:bg-[#2a2416] border border-yellow-500/20 p-4 mb-4">
-            <p className="text-sm font-bold text-gray-900 dark:text-white mb-1 flex items-center gap-1.5"><Gift size={16} className="text-yellow-500" /> Награда за задание</p>
-            <p className="text-xs text-gray-500">Выполни задание дня и получи <strong>{QUEST_REWARD.toLocaleString('ru-RU')} ₽</strong> на тренировочный счёт.</p>
+            <p className="text-sm font-bold text-gray-900 dark:text-white mb-1 flex items-center gap-1.5"><Gift size={16} className="text-yellow-500" /> Приветственный бонус</p>
+            <p className="text-xs text-gray-500">
+              Пройди первый урок в «Хрониках T-Start» — и получи{' '}
+              <strong>{QUEST_REWARD.toLocaleString('ru-RU')} ₽</strong> на тренировочный счёт.
+              Это разовый бонус за старт обучения, реальные деньги не используются.
+            </p>
           </div>
           <button
             onClick={claimTask}
@@ -179,7 +182,7 @@ export default function DepositModal({ open, onClose, onDeposit, userData = null
             className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {loading ? <Loader2 size={18} className="animate-spin" /> : <Gift size={18} />}
-            {taskClaimed ? 'Награда уже получена' : remaining < QUEST_REWARD ? 'Лимит исчерпан' : `Получить ${QUEST_REWARD.toLocaleString('ru-RU')} ₽`}
+            {taskClaimed ? 'Бонус уже получен' : remaining < QUEST_REWARD ? 'Лимит исчерпан' : `Получить ${QUEST_REWARD.toLocaleString('ru-RU')} ₽`}
           </button>
         </div>
       ) : (

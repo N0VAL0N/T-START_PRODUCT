@@ -3,7 +3,7 @@ import { QUEST_REWARD } from './state.mjs';
 export function createDeposit({ config }) {
   const DEPOSIT_DAILY_LIMIT = config.DEPOSIT_DAILY_LIMIT;
   const depositUsage = new Map();
-  // Одноразовая награда за задание (режим без БД): кто уже забрал.
+  // Одноразовый приветственный бонус за первый урок (режим без БД): кто уже забрал.
   const questClaimed = new Set();
   const todayKey = () => new Date().toISOString().slice(0, 10);
 
@@ -38,7 +38,7 @@ export function createDeposit({ config }) {
   }
 
   /**
-   * Награда за задание (fallback без БД). Сумму задаёт сервер, клейм — один раз.
+   * Приветственный бонус за первый урок (fallback без БД). Сумму задаёт сервер, клейм — один раз.
    * Повтор → Error('QUEST_ALREADY_CLAIMED').
    */
   function claimQuest(userId) {

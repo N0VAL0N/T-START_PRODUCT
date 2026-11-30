@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown, GraduationCap, CheckCircle2 } from 'lucide-react';
+import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown, GraduationCap } from 'lucide-react';
 import { createChart, CandlestickSeries } from 'lightweight-charts';
 import { fmtPrice, fmtChange } from '../utils/format';
 import { holdingQty } from '../utils/portfolio';
@@ -103,6 +103,21 @@ const CandleChart = ({ data, interval }) => {
   return <div ref={chartContainerRef} className="w-full" style={{ height: 220 }} />;
 };
 
+// Заглушка для ещё закрытых блоков. Экзамен — единственная проверка: главы
+// путешествия больше не открывают блоки по номерам, они нужны, чтобы выучить тему.
+function LockedNotice({ onOpen, title = 'Откроется после экзамена по акции', subtitle = 'Пройди мини-тест без ошибок — откроются все блоки и кнопки торговли.' }) {
+  return (
+    <div className="mb-6 p-5 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
+      <Lock size={22} className="text-yellow-500 mx-auto mb-2" />
+      <p className="text-sm font-medium text-gray-900 dark:text-white">{title}</p>
+      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{subtitle}</p>
+      <button onClick={onOpen} className="mt-3 text-xs font-bold text-yellow-600 dark:text-yellow-500 underline">
+        Пройти экзамен
+      </button>
+    </div>
+  );
+}
+
 // --- ОСНОВНОЙ КОМПОНЕНТ ---
 export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp, onClose }) {
   const params = useParams();
@@ -111,19 +126,16 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const setQuotes = useUserStore((s) => s.setQuotes);
   const unlockExam = useUserStore((s) => s.unlockExam);
 
-  const chaptersDone = (userData?.chaptersDone || []).map(Number);
   const examPassed = userData?.examPassed === true;
-  // Разблокировки по номерам глав (chaptersDone хранит числовые id):
-  // 1 — Тайна первого счёта, 2 — Куда текут реки денег, 3 — Безопасная гавань,
-  // 4 — Почему меняется цена?, 5 — Как и когда продавать?
-  // Сданный экзамен открывает всё сразу — главы при этом остаются честными.
-  const unlockedBy = (chapterId) => examPassed || chaptersDone.includes(chapterId);
-  const riskUnlocked = unlockedBy(3);
-  const chartUnlocked = unlockedBy(4);
-  const portfolioUnlocked = unlockedBy(1);
-  const companyUnlocked = unlockedBy(2);
-  const buyUnlocked = unlockedBy(1);
-  const sellUnlocked = unlockedBy(5);
+  // Блоки карточки открывает только сданный экзамен. Путешествие — это обучение
+  // (главы), а не набор ключей «глава N → блок N».
+  const unlocked = examPassed;
+  const riskUnlocked = unlocked;
+  const chartUnlocked = unlocked;
+  const portfolioUnlocked = unlocked;
+  const companyUnlocked = unlocked;
+  const buyUnlocked = unlocked;
+  const sellUnlocked = unlocked;
 
   // Котировка уже могла быть загружена на Маркете — открываем карточку мгновенно.
   const cachedQuote = useUserStore((s) => s.quotes[ticker]);
@@ -220,19 +232,17 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           )}
         </div>
 
-        {/* Экзамен по акции: открывает все блоки без путешествия */}
-        {examPassed ? (
-          <div className="mb-6 flex items-center gap-2 p-3 rounded-2xl bg-green-500/10 text-green-600 dark:text-green-400 text-xs">
-            <CheckCircle2 size={16} className="shrink-0" /> Экзамен сдан — все блоки и кнопки открыты.
-          </div>
-        ) : (
+        {/* Экзамен по акции: единственная проверка, открывающая блоки и торговлю.
+            После сдачи плашка исчезает — карточка уже полностью доступна. */}
+        {!examPassed && (
           <div className="mb-6 p-4 rounded-2xl border border-yellow-500/30 bg-gradient-to-r from-yellow-50 to-orange-50 dark:from-[#2a2416] dark:to-[#2a1f16]">
             <div className="flex items-start gap-3 mb-3">
               <GraduationCap size={22} className="text-yellow-500 shrink-0 mt-0.5" />
               <div>
                 <p className="text-sm font-bold text-gray-900 dark:text-white">Экзамен по акции</p>
                 <p className="text-xs text-gray-500">
-                  Ответь на 3 вопроса без ошибок — и все блоки и кнопки откроются сразу, без путешествия.
+                  Сначала изучай темы в путешествии, а когда будешь готов — сдай экзамен без ошибок.
+                  После этого откроются все блоки карточки и кнопки торговли.
                 </p>
               </div>
             </div>
@@ -255,10 +265,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             {stock.riskNote && <p className="text-xs text-gray-500 mt-2">{stock.riskNote}</p>}
           </div>
         ) : (
-          <div className="mb-6 p-4 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
-            <Lock size={20} className="text-yellow-500 mx-auto mb-1" />
-            <p className="text-sm text-gray-500">Откроется после истории «Безопасная гавань»</p>
-          </div>
+          <LockedNotice onOpen={() => setExamOpen(true)} />
         )}
 
         {/* Блок 3: График */}
@@ -295,12 +302,11 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             </div>
           </div>
         ) : (
-          <div className="mb-6 p-6 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
-            <Lock size={24} className="text-yellow-500 mx-auto mb-2" />
-            <p className="text-sm font-medium text-gray-900 dark:text-white">Откроется после истории</p>
-            <p className="text-xs text-gray-500 mb-2">«Почему меняется цена?»</p>
-            <button onClick={() => navigate('/story')} className="text-xs font-bold text-yellow-600 underline">Перейти к истории</button>
-          </div>
+          <LockedNotice
+            onOpen={() => setExamOpen(true)}
+            title="График откроется после экзамена по акции"
+            subtitle="Пройди мини-тест без ошибок — и увидишь свечи, блоки и кнопки торговли."
+          />
         )}
 
         {/* Блок 4: У меня в портфеле */}
@@ -319,12 +325,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             )}
           </div>
         ) : (
-          <div className="mb-6 p-6 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
-            <Lock size={24} className="text-yellow-500 mx-auto mb-2" />
-            <p className="text-sm font-medium text-gray-900 dark:text-white">Откроется после истории</p>
-            <p className="text-xs text-gray-500 mb-2">«Тайна первого счёта»</p>
-            <button onClick={() => navigate('/story')} className="text-xs font-bold text-yellow-600 underline">Перейти к истории</button>
-          </div>
+          <LockedNotice onOpen={() => setExamOpen(true)} />
         )}
 
         {/* Блок 5: О компании */}
@@ -336,12 +337,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             </p>
           </div>
         ) : (
-          <div className="mb-6 p-6 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
-            <Lock size={24} className="text-yellow-500 mx-auto mb-2" />
-            <p className="text-sm font-medium text-gray-900 dark:text-white">Откроется после истории</p>
-            <p className="text-xs text-gray-500 mb-2">«Куда текут реки денег»</p>
-            <button onClick={() => navigate('/story')} className="text-xs font-bold text-yellow-600 underline">Перейти к истории</button>
-          </div>
+          <LockedNotice onOpen={() => setExamOpen(true)} />
         )}
 
         {/* Блок 6: Кнопки Купить / Продать */}
@@ -357,26 +353,28 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             </button>
           )}
         </div>
-        {(!buyUnlocked || !sellUnlocked) && (
-          <div className="mt-4 p-4 rounded-2xl border-2 border-dashed border-yellow-500/30 bg-yellow-50 dark:bg-yellow-900/10 text-center">
-            <Lock size={20} className="text-yellow-500 mx-auto mb-1" />
-            <p className="text-sm text-gray-500">Кнопки торговли откроются после историй «Тайна первого счёта» и «Как и когда продавать»</p>
-            {!examPassed && (
-              <button onClick={() => setExamOpen(true)} className="mt-2 text-xs font-bold text-yellow-600 underline">
-                или пройди экзамен — откроются сразу
-              </button>
-            )}
+        {!examPassed && (
+          <div className="mt-4">
+            <LockedNotice
+              onOpen={() => setExamOpen(true)}
+              title="Кнопки торговли откроются после экзамена"
+              subtitle="Сдай экзамен по акции — и сможешь покупать и продавать бумаги."
+            />
           </div>
         )}
 
         <p className="text-[10px] text-gray-400 text-center mt-3">Демо-данные, не актуальные котировки. Не является ИИР.</p>
       </div>
 
-      {/* Экзамен: мини-тест, открывающий все блоки */}
+      {/* Экзамен: мини-тест, открывающий блоки и торговлю */}
       <StockExam
         open={examOpen}
         onClose={() => setExamOpen(false)}
-        onPass={unlockExam}
+        onPass={() => {
+          // После сдачи график догрузится сразу, с индикатором загрузки.
+          setPendingTimeframe(timeframe);
+          unlockExam();
+        }}
       />
 
       {/* Плавающий маскот */}

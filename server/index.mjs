@@ -303,7 +303,7 @@ async function handler(req, res) {
         return send(res, r.status, r.body);
       }
       const userId = body?.userId || 'anon';
-      // Награда за задание: одноразовая, сумму задаёт сервер.
+      // Приветственный бонус за первый урок: одноразовый, сумму задаёт сервер.
       if (body?.reason === 'quest') {
         try {
           return send(res, 200, deposit.claimQuest(userId));
@@ -311,7 +311,7 @@ async function handler(req, res) {
           if (e.message === 'QUEST_ALREADY_CLAIMED') {
             return send(res, 409, {
               ok: false, error: 'QUEST_ALREADY_CLAIMED',
-              message: 'Награда за задание уже получена.', questClaimed: true,
+              message: 'Приветственный бонус уже получен.', questClaimed: true,
             });
           }
           if (e.message === 'DEPOSIT_LIMIT_EXCEEDED') {
