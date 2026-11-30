@@ -79,9 +79,11 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     await query('INSERT INTO users (id, username, pass_hash) VALUES ($1, $2, $3)', [id, v.username, passHash]);
     // Сразу создаём «начинку», привязанную к пользователю (1:1 по user_id), чтобы
     // прогресс всегда было куда писать, а стартовый капитал был одинаковым у всех.
+    // depositedTotal — база доходности: стартовый капитал считаем первым «пополнением»,
+    // иначе у нового профиля без /api/deposit знаменатель был бы 0.
     await query(
       `INSERT INTO user_state (user_id, data) VALUES ($1, $2::jsonb) ON CONFLICT (user_id) DO NOTHING`,
-      [id, JSON.stringify({ balance: START_BALANCE })],
+      [id, JSON.stringify({ balance: START_BALANCE, depositedTotal: START_BALANCE })],
     );
     return { status: 200, body: { user: { id, username: v.username } }, setSession: { uid: id, username: v.username } };
   }
@@ -111,8 +113,26 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     const res = await query('SELECT data, updated_at FROM user_state WHERE user_id = $1', [user.id]);
     // Отдаём нормализованную экономику (portfolio/qty/investedTotal всегда есть),
     // чтобы клиент не гадал, какие поля пришли, и не смешивал их с локальным кэшем.
-    const state = normalizeEconomy(res.rows[0]?.data || { balance: START_BALANCE });
-    return { status: 200, body: { user, state, updatedAt: res.rows[0]?.updated_at || null } };
+    let state = normalizeEconomy(res.rows[0]?.data || { balance: START_BALANCE });
+    let updatedAt = res.rows[0]?.updated_at || null;
+    // Бэкфилл базы доходности по журналу пополнений: у профилей, созданных до
+    // появления depositedTotal, счётчик восстанавливаем (стартовый капитал + deposits),
+    // а не теряем. Уже начисленное значение не уменьшаем.
+    const dep = await query(
+      'SELECT COALESCE(SUM(amount), 0)::int AS total FROM deposits WHERE user_id = $1',
+      [user.id],
+    );
+    const deposited = START_BALANCE + Number(dep.rows[0]?.total || 0);
+    if (deposited > state.depositedTotal) {
+      const upd = await query(
+        `UPDATE user_state SET data = data || $2::jsonb, updated_at = now()
+         WHERE user_id = $1 RETURNING data, updated_at`,
+        [user.id, JSON.stringify({ depositedTotal: deposited })],
+      );
+      state = normalizeEconomy(upd.rows[0].data);
+      updatedAt = upd.rows[0].updated_at;
+    }
+    return { status: 200, body: { user, state, updatedAt } };
   }
 
   async function loadState(userId) {
@@ -377,11 +397,14 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
             body: { questClaimed: true, amount: QUEST_REWARD },
           });
         }
-        const usedRes = await client.query(
-          `SELECT COALESCE(SUM(amount), 0)::int AS used FROM deposits WHERE user_id = $1 AND day = CURRENT_DATE`,
+        const sums = await client.query(
+          `SELECT COALESCE(SUM(amount) FILTER (WHERE day = CURRENT_DATE), 0)::int AS today,
+                  COALESCE(SUM(amount), 0)::int AS total
+             FROM deposits WHERE user_id = $1`,
           [user.id],
         );
-        const used = Number(usedRes.rows[0]?.used || 0);
+        const used = Number(sums.rows[0]?.today || 0);
+        const allTime = Number(sums.rows[0]?.total || 0);
         const left = Math.max(0, depositLimit - used);
         if (value > left) {
           throw apiError('DEPOSIT_LIMIT_EXCEEDED', `Дневной лимит пополнений (${depositLimit} ₽) исчерпан. Доступно сегодня: ${left} ₽.`, 429, {
@@ -390,6 +413,12 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         }
         await client.query('INSERT INTO deposits (user_id, amount) VALUES ($1, $2)', [user.id, value]);
         data.balance += value;
+        // База доходности = стартовый капитал + все пополнения (награда тоже пишется
+        // в deposits), поэтому сделки её не меняют и прибыль не «обнуляется».
+        data.depositedTotal = Math.max(
+          Number(data.depositedTotal) || 0,
+          START_BALANCE + allTime,
+        ) + value;
         if (isQuest) data.questClaimed = new Date().toISOString();
         const next = normalizeEconomy(data);
         await writeState(client, user.id, next);

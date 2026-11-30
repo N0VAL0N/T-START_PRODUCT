@@ -88,9 +88,9 @@ test('splitPatch: экономические поля запрещены, кос
 test('splitPatch: все серверные ключи попадают в forbidden', () => {
   const { forbidden } = splitPatch({
     balance: 1, portfolio: 1, portfolioStocks: [], deals: 1, profitability: 1,
-    realizedPnl: 1, investedTotal: 1, unlockedOutfits: [], sandboxAccountId: 'x',
+    realizedPnl: 1, investedTotal: 1, depositedTotal: 1, unlockedOutfits: [], sandboxAccountId: 'x',
   });
-  assert.equal(forbidden.length, 9);
+  assert.equal(forbidden.length, 10);
 });
 
 test('splitPatch: аналитика обрезается до лимита, мусор отбрасывается', () => {
@@ -120,15 +120,27 @@ test('holdingQty: учитывает qty и старые записи без н�
 });
 
 test('pickEconomy: отдаёт только экономический срез', () => {
-  const s = normalizeEconomy({ balance: 1234.6, portfolioStocks: [{ ticker: 'GAZP', price: 100, qty: 2 }], deals: 3 });
+  const s = normalizeEconomy({ balance: 1234.6, portfolioStocks: [{ ticker: 'GAZP', price: 100, qty: 2 }], deals: 3, depositedTotal: 3000 });
   const eco = pickEconomy(s);
   assert.deepEqual(Object.keys(eco).sort(), [
-    'balance', 'deals', 'investedTotal', 'portfolio', 'portfolioStocks',
-    'profitability', 'realizedPnl', 'unlockedOutfits',
+    'balance', 'deals', 'depositedTotal', 'investedTotal', 'portfolio',
+    'portfolioStocks', 'profitability', 'realizedPnl', 'unlockedOutfits',
   ]);
   assert.equal(eco.balance, 1235);
   assert.equal(eco.portfolio, 200);
+  assert.equal(eco.depositedTotal, 3000);
   assert.equal(eco.portfolioStocks[0].qty, 2);
+});
+
+test('normalizeEconomy: доходность считается от пополнений, старые профили — от себестоимости', () => {
+  // После полной продажи позиций investedTotal = 0, но прибыль была: база — пополнения.
+  const sold = normalizeEconomy({ balance: 1200, realizedPnl: 200, investedTotal: 0, depositedTotal: 1000 });
+  assert.equal(sold.investedTotal, 0);
+  assert.equal(sold.profitability, 20);
+  // Профиль без depositedTotal (до миграции) продолжает считаться от себестоимости.
+  assert.equal(normalizeEconomy({ realizedPnl: 50, investedTotal: 500 }).profitability, 10);
+  // Кривое/отрицательное значение базы не ломает метрику.
+  assert.equal(normalizeEconomy({ realizedPnl: 100, investedTotal: 500, depositedTotal: -5 }).profitability, 20);
 });
 
 test('экзамен по акции: examPassed принимается только как true', () => {

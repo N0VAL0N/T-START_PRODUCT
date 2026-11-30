@@ -70,6 +70,21 @@ test('продажа последней штуки убирает строку �
   assert.equal(s.balance, START_BALANCE + 20);
 });
 
+test('после полной продажи доходность остаётся ненулевой (считается от пополнений)', () => {
+  // depositedTotal = стартовый капитал; купили на все, продали дороже и вышли в кэш.
+  let s = applyTradeToState(
+    { balance: START_BALANCE, depositedTotal: START_BALANCE },
+    { ticker: 'GAZP', side: 'buy', qty: 10, price: 100, name: 'Газпром' },
+  );
+  s = applyTradeToState(s, { ticker: 'GAZP', side: 'sell', qty: 10, price: 120 });
+  assert.equal(s.investedTotal, 0, 'себестоимость обнулилась');
+  assert.equal(s.portfolio, 0);
+  assert.equal(s.realizedPnl, 200, 'прибыль зафиксирована');
+  assert.equal(s.depositedTotal, START_BALANCE, 'сделки не меняют сумму пополнений');
+  assert.equal(s.profitability, 20, '200 ₽ прибыли к 1000 ₽ пополнений');
+});
+
+
 test('продажа старой строки без qty работает как продажа одной штуки', () => {
   const legacy = { balance: 700, portfolioStocks: [{ ticker: 'GAZP', price: 100, qty: undefined }], investedTotal: 300 };
   const s = applyTradeToState(legacy, { ticker: 'GAZP', side: 'sell', qty: 1, price: 120 });

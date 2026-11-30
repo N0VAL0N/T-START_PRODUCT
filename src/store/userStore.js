@@ -23,7 +23,7 @@ const STORAGE_KEY = 't-start-data';
 // отправляет обратно в PUT /api/state — сервер ответит 403 FORBIDDEN_FIELD.
 export const ECONOMY_FIELDS = [
   'balance', 'portfolio', 'portfolioStocks', 'deals', 'profitability',
-  'realizedPnl', 'investedTotal', 'unlockedOutfits',
+  'realizedPnl', 'investedTotal', 'depositedTotal', 'unlockedOutfits',
 ];
 
 // ---------- Безопасное хранилище на основе IndexedDB ----------
@@ -80,6 +80,8 @@ function normalizeUserData(data) {
     // Реализованный/вложенный результат считает сервер; храним как кэш для UI.
     realizedPnl: Number(data.realizedPnl) || 0,
     investedTotal: Number(data.investedTotal) || 0,
+    // База доходности: сумма пополнений (стартовый капитал + /api/deposit).
+    depositedTotal: Number(data.depositedTotal) || 0,
     analytics: capAnalytics(data.analytics),
     portfolioStocks: Array.isArray(data.portfolioStocks) ? data.portfolioStocks : [],
     chaptersDone: Array.isArray(data.chaptersDone) ? data.chaptersDone : [],
@@ -175,6 +177,8 @@ export const useUserStore = create(
               profitability: 0,
               realizedPnl: 0,
               investedTotal: 0,
+              // Гость стартует с 1000 ₽ — это и есть база доходности до пополнений.
+              depositedTotal: 1000,
               analytics: [],
               portfolioStocks: [],
               chaptersDone: [],
@@ -267,6 +271,8 @@ export const useUserStore = create(
           const portfolio = list.reduce((sum, p) => sum + (Number(p.price) || 0) * Math.max(1, Math.floor(Number(p.qty) || 1)), 0);
           const investedTotal = Math.max(0, Math.round((Number(s.userData.investedTotal) || 0) - costBasis));
           const realizedPnl = Math.round((Number(s.userData.realizedPnl) || 0) + proceeds - costBasis);
+          // Как на сервере: доходность — от суммы пополнений (fallback — себестоимость).
+          const profitBase = (Number(s.userData.depositedTotal) || 0) || investedTotal;
           return {
             userData: {
               ...s.userData,
@@ -274,7 +280,7 @@ export const useUserStore = create(
               portfolio,
               investedTotal,
               realizedPnl,
-              profitability: investedTotal > 0 ? Number(((realizedPnl / investedTotal) * 100).toFixed(2)) : 0,
+              profitability: profitBase > 0 ? Number(((realizedPnl / profitBase) * 100).toFixed(2)) : 0,
               deals: (Number(s.userData.deals) || 0) + 1,
               portfolioStocks: list,
               analytics: capAnalytics([

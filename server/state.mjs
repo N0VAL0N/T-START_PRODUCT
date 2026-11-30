@@ -26,7 +26,8 @@ export const CLIENT_STATE_KEYS = [
 // Попытка прислать их в PUT /api/state → 403 FORBIDDEN_FIELD.
 export const SERVER_STATE_KEYS = [
   'balance', 'portfolio', 'portfolioStocks', 'deals', 'profitability',
-  'realizedPnl', 'investedTotal', 'unlockedOutfits', 'sandboxAccountId',
+  'realizedPnl', 'investedTotal', 'depositedTotal', 'unlockedOutfits',
+  'sandboxAccountId',
 ];
 
 // Правила нарядов — зеркало src/data/outfits.js.
@@ -191,6 +192,12 @@ export function normalizeEconomy(data) {
   const portfolio = stocks.reduce((sum, s) => sum + s.price * s.qty, 0);
   const investedTotal = Math.max(Math.round(num(d.investedTotal)), Math.round(portfolio));
   const realizedPnl = Math.round(num(d.realizedPnl));
+  // Сумма пополнений (стартовый капитал + /api/deposit) — знаменатель доходности.
+  // Сделками она не меняется, поэтому после полной продажи позиций метрика
+  // не обнуляется, в отличие от расчёта от investedTotal.
+  const depositedTotal = Math.max(0, Math.round(num(d.depositedTotal)));
+  // У старых профилей поля depositedTotal нет — считаем как раньше, от себестоимости.
+  const profitBase = depositedTotal > 0 ? depositedTotal : investedTotal;
 
   return {
     ...d,
@@ -200,8 +207,9 @@ export function normalizeEconomy(data) {
     deals: Math.max(0, Math.floor(num(d.deals))),
     investedTotal,
     realizedPnl,
-    // доходность = реализованный результат к объёму вложений (в %)
-    profitability: investedTotal > 0 ? Number(((realizedPnl / investedTotal) * 100).toFixed(2)) : 0,
+    depositedTotal,
+    // доходность = реализованный результат к сумме пополнений (в %)
+    profitability: profitBase > 0 ? Number(((realizedPnl / profitBase) * 100).toFixed(2)) : 0,
     analytics: capAnalytics(d.analytics),
     unlockedOutfits: deriveOutfits(d),
   };
@@ -218,6 +226,7 @@ export function pickEconomy(data) {
     profitability: num(d.profitability),
     realizedPnl: Math.round(num(d.realizedPnl)),
     investedTotal: Math.round(num(d.investedTotal)),
+    depositedTotal: Math.max(0, Math.round(num(d.depositedTotal))),
     unlockedOutfits: deriveOutfits(d),
   };
 }

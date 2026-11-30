@@ -85,11 +85,13 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     r = await call('/api/me');
     assert.equal(r.status, 200);
     assert.equal(stateOf(r).balance, 1000, 'новый профиль получает 1000 ₽ и не может их «нарисовать»');
+    assert.equal(stateOf(r).depositedTotal, 1000, 'стартовый капитал — первая база доходности');
     assert.deepEqual(stateOf(r).portfolioStocks, []);
 
     r = await call('/api/deposit', { method: 'POST', body: { amount: 500 } });
     assert.equal(r.status, 200);
     assert.equal(stateOf(r).balance, 1500);
+    assert.equal(stateOf(r).depositedTotal, 1500, 'база доходности = стартовый капитал + пополнение');
 
     // Награда за задание: одноразовая и фиксированной суммы (сервер её задаёт сам).
     r = await call('/api/deposit', { method: 'POST', body: { amount: 999999, reason: 'quest' } });
@@ -97,12 +99,14 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(r.json.amount, 1000, 'сумму квеста клиент не выбирает');
     assert.equal(r.json.questClaimed, true);
     assert.equal(stateOf(r).balance, 2500, 'награда начислена один раз');
+    assert.equal(stateOf(r).depositedTotal, 2500, 'награда тоже увеличивает базу доходности');
 
     r = await call('/api/deposit', { method: 'POST', body: { amount: 1000, reason: 'quest' } });
     assert.equal(r.status, 409, 'повторный клейм награды запрещён');
     assert.equal(r.json.error, 'QUEST_ALREADY_CLAIMED');
     r = await call('/api/me');
     assert.equal(stateOf(r).balance, 2500, 'повторный клейм НЕ печатает деньги');
+    assert.equal(stateOf(r).depositedTotal, 2500, 'база доходности не растёт от повторного клейма');
 
     r = await call('/api/deposit/limit');
     assert.equal(r.status, 200);
@@ -117,6 +121,34 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     assert.equal(r.status, 429);
     assert.equal(r.json.error, 'DEPOSIT_LIMIT_EXCEEDED');
     assert.equal(r.json.remaining, 0);
+
+    // Бэкфилл для старых профилей: поля depositedTotal нет — GET /api/me восстанавливает
+    // его по журналу deposits (стартовый капитал + все начисления).
+    const db = new Client({ connectionString: cfg.DATABASE_URL });
+    await db.connect();
+    let journal = 0;
+    try {
+      await db.query(
+        `UPDATE user_state SET data = data - 'depositedTotal'
+          WHERE user_id = (SELECT id FROM users WHERE lower(username) = lower($1))`,
+        [username],
+      );
+      const sum = await db.query(
+        `SELECT COALESCE(SUM(d.amount), 0)::int AS total
+           FROM deposits d JOIN users u ON u.id = d.user_id
+          WHERE lower(u.username) = lower($1)`,
+        [username],
+      );
+      journal = Number(sum.rows[0]?.total || 0);
+    } finally {
+      await db.end();
+    }
+    r = await call('/api/me');
+    assert.equal(
+      stateOf(r).depositedTotal,
+      1000 + journal,
+      'GET /api/me бэкфиллит базу доходности из журнала deposits',
+    );
 
     // Прогресс (главы/экзамен) живёт в БД и возвращается при новом входе.
     r = await call('/api/state', { method: 'PUT', body: { chaptersDone: [1, 2, 3], examPassed: true } });
@@ -153,6 +185,23 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
       assert.equal(r.json.price, first.price, 'повтор возвращает исходную цену исполнения');
       assert.equal(stateOf(r).deals, dealsAfterFirst, 'число сделок не выросло');
       assert.equal(stateOf(r).balance, first.economy.balance, 'баланс не изменился повторно');
+
+      // Продаём всю позицию: база доходности (пополнения) не обнуляется вместе с investedTotal.
+      const depositedAfterBuy = stateOf(r).depositedTotal;
+      r = await call('/api/trade', {
+        method: 'POST',
+        body: { ticker: 'SBER', qty: 1, side: 'sell', clientOrderId: `${orderId}sell` },
+      });
+      assert.equal(r.status, 200, `sell: ${r.status} ${JSON.stringify(r.json)}`);
+      const sold = stateOf(r);
+      assert.deepEqual(sold.portfolioStocks, [], 'позиция закрыта');
+      assert.equal(sold.investedTotal, 0, 'себестоимость обнулилась');
+      assert.equal(sold.depositedTotal, depositedAfterBuy, 'сделки не меняют сумму пополнений');
+      assert.equal(
+        sold.profitability,
+        Number(((sold.realizedPnl / sold.depositedTotal) * 100).toFixed(2)),
+        'доходность считается от суммы пополнений',
+      );
     } else {
       assert.ok(
         ['NO_PRICE', 'INSUFFICIENT_FUNDS', 'RATE_LIMITED'].includes(r.json?.error),
