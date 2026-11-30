@@ -5,7 +5,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   START_BALANCE, MAX_HOLDING_ROWS, MAX_SHARES_PER_TRADE, applyTradeToState, holdingQty,
+  sellExecutionPrice as serverSellPrice, SELL_SPREAD_RATE as SERVER_SPREAD_RATE,
 } from '../state.mjs';
+import {
+  sellExecutionPrice as clientSellPrice, SELL_SPREAD_RATE as CLIENT_SPREAD_RATE,
+} from '../../src/utils/trade.js';
 
 const fresh = () => ({ balance: START_BALANCE });
 
@@ -154,4 +158,17 @@ test('позиции разных бумаг не смешиваются', () =>
   assert.equal(s.portfolio, 400);
   assert.equal(s.investedTotal, 400);
   assert.equal(s.realizedPnl, 10);
+});
+
+test('цена продажи клиента совпадает с серверной на всём диапазоне', () => {
+  assert.equal(CLIENT_SPREAD_RATE, SERVER_SPREAD_RATE, 'ставка расхода не должна расходиться');
+  for (let p = 0; p <= 20000; p += 1) {
+    assert.equal(clientSellPrice(p), serverSellPrice(p), `цена ${p} ₽`);
+  }
+  // Краевые случаи: мусор и очень маленькие цены не дают 0/NaN в сделке.
+  for (const p of [null, undefined, 'abc', -10, 0]) {
+    assert.equal(clientSellPrice(p), serverSellPrice(p));
+    assert.equal(clientSellPrice(p), 0);
+  }
+  assert.equal(clientSellPrice(1), 1, 'цена не может стать нулевой');
 });

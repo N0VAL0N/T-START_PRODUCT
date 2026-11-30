@@ -85,6 +85,27 @@ test('splitPatch: экономические поля запрещены, кос
   assert.ok(!('foo' in allowed));
 });
 
+test('splitPatch: имя, био и сжатый аватар проходят, опасный data URL — нет', () => {
+  const png = `data:image/png;base64,${'A'.repeat(200)}`;
+  const { allowed } = splitPatch({
+    name: `  ${'И'.repeat(50)}  `,
+    bio: `  ${'б'.repeat(300)}  `,
+    avatar: png,
+  });
+  assert.equal(allowed.name.length, 40, 'имя обрезается до 40 символов');
+  assert.equal(allowed.bio.length, 240, 'био обрезается до 240 символов');
+  assert.equal(allowed.avatar, png, 'валидная картинка сохраняется как есть');
+
+  // Пустое имя не должно «стереть» профиль: подставляем безопасный дефолт.
+  assert.equal(splitPatch({ name: '   ' }).allowed.name, 'Инвестор');
+  // SVG и внешние URL не принимаем: только jpeg/png/webp в data URL.
+  assert.equal(splitPatch({ avatar: 'data:image/svg+xml;base64,PHN2Zz4=' }).allowed.avatar, null);
+  assert.equal(splitPatch({ avatar: 'https://example.com/me.png' }).allowed.avatar, null);
+  // Слишком большая картинка не должна раздувать user_state.
+  const huge = `data:image/jpeg;base64,${'A'.repeat(120_001)}`;
+  assert.equal(splitPatch({ avatar: huge }).allowed.avatar, null);
+});
+
 test('splitPatch: все серверные ключи попадают в forbidden', () => {
   const { forbidden } = splitPatch({
     balance: 1, portfolio: 1, portfolioStocks: [], deals: 1, profitability: 1,

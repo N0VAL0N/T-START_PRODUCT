@@ -14,9 +14,22 @@ export const MAX_SHARES_PER_TRADE = 500;
 // Приветственный бонус за первый урок. Сумму задаёт СЕРВЕР: клиент не может попросить больше.
 export const QUEST_REWARD = 1000;
 
+// Комиссия брокера не показывается отдельной строкой: она уже «внутри» цены
+// продажи, как расходы в готовой сумме сделки. Ставка — 0,3% (тариф «Инвестор»).
+// Покупка идёт по рыночной цене, продажа — по цене за вычетом этого расхода.
+export const SELL_SPREAD_RATE = 0.003;
+
+/** Цена исполнения продажи: рыночная цена с уже включёнными расходами. */
+export function sellExecutionPrice(marketPrice) {
+  const p = Math.round(Number(marketPrice));
+  if (!Number.isFinite(p) || p <= 0) return 0;
+  return Math.max(1, Math.floor(p * (1 - SELL_SPREAD_RATE)));
+}
+
 // Поля, которые клиент присылает сам: прогресс, настройки, локальная аналитика.
 // Экономики (деньги, портфель, права на наряды) здесь НЕТ.
 export const CLIENT_STATE_KEYS = [
+  'name', 'bio', 'avatar',
   'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
   'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
   'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
@@ -107,11 +120,22 @@ export function deriveOutfits(data) {
   return [...set];
 }
 
+/** Безопасный data-URL аватара: только изображения и ограниченный размер. */
+export function sanitizeAvatar(value) {
+  if (typeof value !== 'string' || !value) return null;
+  if (value.length > 120_000) return null;
+  return /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : null;
+}
+
 /** Санитайзер клиентских полей (типы, диапазоны, лимиты размеров). */
 export function sanitizeClientPatch(input) {
   const out = {};
   if (!input || typeof input !== 'object') return out;
 
+  // Публичный профиль: имя и описание видны на экране, аватар — сжатая картинка.
+  if ('name' in input) out.name = str(input.name, 40) || 'Инвестор';
+  if ('bio' in input) out.bio = str(input.bio, 240);
+  if ('avatar' in input) out.avatar = sanitizeAvatar(input.avatar);
   if ('chaptersDone' in input) {
     const ids = (Array.isArray(input.chaptersDone) ? input.chaptersDone : [])
       .map((v) => int(v, -1, 999, -1))

@@ -230,6 +230,15 @@ async function handler(req, res) {
       return send(res, r.status, r.body);
     }
 
+    // История сделок для профиля: сервер отдаёт только операции текущего пользователя.
+    if (path === '/api/trades' && req.method === 'GET') {
+      const r = await accounts.listTrades(req, {
+        limit: url.searchParams.get('limit'),
+        beforeId: url.searchParams.get('beforeId'),
+      });
+      return send(res, r.status, r.body);
+    }
+
     // /api/invest/open — старый путь, который уже вызывает клиент (services/invest.js).
     if ((path === '/api/invest/account' || path === '/api/invest/open') && req.method === 'POST') {
       // Ключ пользователя; если аноним без cookie — выдаём стабильный clientId.

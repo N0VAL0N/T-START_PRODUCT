@@ -68,6 +68,7 @@ function normalizeUserData(data) {
   if (data.name === 'Пользователь') return null;
   return {
     name: data.name || 'Инвестор',
+    bio: typeof data.bio === 'string' ? data.bio.slice(0, 240) : '',
     goal: data.goal || 'Накопить на мечту',
     goalSum: Number(data.goalSum) || 0,
     avatar: data.avatar || null,
@@ -166,6 +167,7 @@ export const useUserStore = create(
           return {
             userData: {
               name,
+              bio: '',
               goal: finalGoal,
               goalSum: finalGoalSum,
               avatar: null,
@@ -291,8 +293,20 @@ export const useUserStore = create(
           };
         }),
 
-      updateAvatar: (base64) =>
-        set((s) => (s.userData ? { userData: { ...s.userData, avatar: base64 } } : s)),
+      // Публичный профиль: имя, описание и сжатый аватар. Ограничения те же,
+      // что и на сервере (server/state.mjs), чтобы интерфейс не отправлял мусор.
+      updateProfile: (patch) =>
+        set((s) => {
+          if (!s.userData || !patch || typeof patch !== 'object') return s;
+          const next = { ...s.userData };
+          if ('name' in patch) {
+            const name = String(patch.name ?? '').trim().slice(0, 40);
+            next.name = name || next.name || 'Инвестор';
+          }
+          if ('bio' in patch) next.bio = String(patch.bio ?? '').trim().slice(0, 240);
+          if ('avatar' in patch) next.avatar = patch.avatar || null;
+          return { userData: next };
+        }),
 
       // Применить экономический срез, посчитанный сервером (/api/trade, /api/deposit, /api/state).
       // Клиент не «придумывает» баланс — он только кэширует серверную правду.
@@ -375,6 +389,7 @@ export const useUserStore = create(
 
           // Остальной некритичный прогресс/настройки берём с сервера как есть.
           const CLIENT_KEYS = [
+            'name', 'bio', 'avatar',
             'achievements', 'champion', 'daysStreak', 'lastStreakDate', 'goal', 'goalSum',
             'accountMode', 'cardMask', 'activeOutfit', 'tournamentBestPlace', 'friendInvites',
           ];

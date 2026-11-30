@@ -31,6 +31,22 @@
 
 ## Что нового (30 ноября 2026)
 
+- **Профиль как витрина прогресса.** `Profile.jsx` собран заново: карточка с аватаром и
+  редактированием имени/био, уровень и XP, вкладки «Обзор / История / Достижения»,
+  доходность (портфель, свободные деньги, себестоимость, зафиксированный результат),
+  быстрые действия и цель. Аватар сжимается в браузере (`AvatarEditor`, 256×256 JPEG)
+  и хранится как data URL; сервер по-прежнему проверяет тип и размер.
+- **Достижения и уровни из реальных данных.** `data/achievements.js` считает 10 достижений
+  (главы, сделки, размер и диверсификация портфеля, экзамен, серия, победа в турнире)
+  и уровень по XP. `AchievementsPanel` показывает полученные, оставшиеся и прогресс.
+- **История сделок с пагинацией.** `GET /api/trades?limit=30&beforeId=…` отдаёт только
+  операции текущего пользователя, `summary` (количество/покупки/продажи/оборот) и
+  `nextCursor`; в `trades` появилось человеческое `name` (для старых строк — fallback на тикер).
+  Один компонент `TradeHistory` работает и вкладкой в профиле, и модалкой по кнопке истории на главной.
+- **Комиссия не отдельной строкой.** Покупка идёт по рыночной цене, продажа — по
+  `sellExecutionPrice(marketPrice)` с уже включёнными расходами 0,3%. Клиент и сервер
+  используют одинаковую формулу (это закреплено тестом на всём диапазоне цен), поэтому
+  в `BuyModal`, истории и профиле нет строки «комиссия» — только цена исполнения и итог.
 - **Штуки → лоты на сервере.** Игровая экономика считает бумаги штуками, брокер — лотами.
   `/api/invest/order` принимает `qty` в штуках и сам делит на `lot` из справочника MOEX:
   для GAZP (`lot = 10`) покупка 2 шт. больше не превращается в 20 бумаг у брокера.
@@ -69,13 +85,13 @@
 
 | Файл | Что делает |
 |------|------------|
-| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade*`, `/api/deposit*`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/invest/*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
+| `index.mjs` | Точка входа: создаёт HTTP(S)-сервер, связывает роуты (`/api/health`, `/api/auth/*`, `/api/me`, `/api/state`, `/api/trade*`, `/api/trades`, `/api/deposit*`, `/api/ai/chat`, `/api/quotes`, `/api/shares`, `/api/invest/*`), отдаёт статику. **Тонкий** — бизнес-логика в модулях ниже. |
 | `config.mjs` | Загрузка `.env` и переменных окружения (ключи, лимиты, порт, флаги). |
 | `tls.mjs` | Настройка HTTPS и сертификатов (Минцифры), если заданы. |
 | `auth.mjs` | Регистрация/вход/выход и сессия в httpOnly-cookie (HMAC-JWT на `JWT_SECRET`). Без `JWT_SECRET` аккаунты выключены (fail-closed). |
-| `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки (идемпотентные по `clientOrderId`), пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
-| `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`), константы `QUEST_REWARD`, `MAX_HOLDING_ROWS`. Её же покрывают тесты. |
-| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы (`users`, `user_state`, `deposits`, `sandbox_accounts`, `trades` с `UNIQUE (user_id, client_order_id)`, `orders`, `rate_limits`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
+| `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки (идемпотентные по `clientOrderId`), история `GET /api/trades` с `beforeId`-пагинацией и агрегатами, пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
+| `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `sellExecutionPrice` (расходы 0,3% уже в цене продажи), `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`), константы `QUEST_REWARD`, `MAX_HOLDING_ROWS`. Её же покрывают тесты. |
+| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы (`users`, `user_state`, `deposits`, `sandbox_accounts`, `trades` с `name`, `UNIQUE (user_id, client_order_id)` и индексом `user_id`, `orders`, `rate_limits`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
 | `errors.mjs` | Единый формат ошибок: `apiError` (`code` → HTTP-статус) и `toHttpError` (детали 5xx наружу не уходят). |
 | `ratelimit.mjs` | Лимитеры по ключу: `createLimiter` (память — логин, ИИ-чат) и `createDbLimiter` (окно в `rate_limits`, общее для инстансов — денежные ручки). |
 | `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку. |
@@ -86,7 +102,7 @@
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, рестарт/retry на общем store), `exam` (валидность вопросов и ссылок на уроки) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db`, `orders.db`, `ratelimit.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
+| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, рестарт/retry на общем store), `achievements` (прогресс, XP и уровни профиля), `exam` (валидность вопросов и ссылок на уроки) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db`, `orders.db`, `ratelimit.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -103,8 +119,9 @@
 |---|---|
 | `POST /api/auth/register` / `login` / `logout` | сессия в httpOnly-cookie; пароль — не в открытом виде (хэш) |
 | `GET /api/me` | текущий профиль: `state` + `economy` (портфель всегда нормализован). Клиент применяет снимок (`applyServerState`), поэтому главы/экзамен восстанавливаются из БД, а не из кэша браузера |
-| `PUT /api/state` | только «косметика» (цель, главы, настройки, `examPassed`); экономическое поле → `403 FORBIDDEN_FIELD` |
-| `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty, side?, clientOrderId? }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL`. Повтор с тем же `clientOrderId` не исполняется второй раз (`replayed: true`, исходная цена/кол-во) — журнал в таблице `trades` |
+| `PUT /api/state` | только «косметика» (имя/био/сжатый аватар, цель, главы, настройки, `examPassed`); экономическое поле → `403 FORBIDDEN_FIELD` |
+| `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty, side?, clientOrderId? }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL`. Продажа исполняется по `sellExecutionPrice` — расходы 0,3% уже внутри цены, отдельного поля комиссии нет. Повтор с тем же `clientOrderId` не исполняется второй раз (`replayed: true`, исходная цена/кол-во) — журнал в таблице `trades` |
+| `GET /api/trades?limit=30&beforeId=…` | история текущего пользователя: `{ trades, summary, nextCursor }`. Сделки отдаются от новых к старым, `name` — человеческое название (fallback на тикер), `total = price × qty`, `summary` — количество/покупки/продажи/оборот, `beforeId` — id последней загруженной строки. Без сессии → `401 AUTH_REQUIRED` |
 | `POST /api/deposit` | виртуальные рубли в рамках дневного лимита; лимит считается по таблице `deposits`, сумма пополнений увеличивает `depositedTotal` (база доходности). `reason: 'quest'` — приветственный бонус за первый урок: сумма фиксирована сервером (`QUEST_REWARD = 1000`), клейм одноразовый (`409 QUEST_ALREADY_CLAIMED`) |
 | `GET /api/deposit/limit` | `{ limit, used, remaining, byDb, questClaimed, questReward }` |
 | `POST /api/invest/payin` | пополнение брокерского счёта песочницы: только свой `accountId`, под денежным лимитером (ключ — владелец счёта) |
@@ -136,7 +153,7 @@
 | `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Все блоки и торговля открываются только после сдачи экзамена (`examPassed`), главы больше не являются ключами. |
 | `Portfolio.jsx` | Портфель: агрегированные позиции (`aggregateHoldings`), живые цены (`useQuotes`), стоимость и изменение. |
 | `Story.jsx` | «Хроники»: главы, квизы, озвучка и авточтение. Озвучка — `hooks/useSpeech.js`. Защита от петли автоплеера через `spokenStepRef`. Deep-link `/story?chapter=N` открывает урок из разбора ошибок экзамена; после ответа на квиз лишней кнопки «Завершить главу» нет. |
-| `Profile.jsx` | Профиль: аватар/маскот, достижения, переход в гардероб. |
+| `Profile.jsx` | Профиль: карточка с редактированием имени/био и аватаром (`AvatarEditor`), уровень/XP, вкладки «Обзор / История / Достижения». В обзоре — доходность (`aggregateHoldings` + `useQuotes`, реализованный и нереализованный результат), быстрые действия, цель и компактные достижения; история — встроенный `TradeHistoryPage`. |
 | `SettingsPage.jsx` | Настройки: реальный счёт (форма карты — `components/CardForm`), песочница (`AccountModeModal`), аналитика, поддержка, сброс/выход. |
 | `Tournament.jsx` | «Дружеский вызов»: лидерборд по реальным котировкам, инвайт-код (хеш имени + случайность). |
 | `Wardrobe.jsx` | Гардероб нарядов маскота: превью, разблокировка, надевание. |
@@ -158,7 +175,10 @@
 | `ChatModal.jsx` | Модалка чата — **только рендер** (логика в `useChat`). Пузыри, Markdown, карточки бумаг, заявки `OrderCard`. |
 | `Markdown.jsx` | Безопасный мини-Markdown (**жирный**, *курсив*, `код`, списки). Без `dangerouslySetInnerHTML`. |
 | `DepositModal.jsx` | Пополнение песочницы: табы «Бонус за урок»/«Своя сумма», дневной лимит и статус бонуса — с сервера (`GET /api/deposit/limit`). Приветственный бонус 1 000 ₽ за первый урок одноразовый: кнопка блокируется после получения, повторный запрос защищён `actionRef`. |
-| `BuyModal.jsx` | Экран сделки (ПК/мобайл): выбор количества, цена из кэша/котировки, кнопка «Купить/Продать», текст ошибок сервера. |
+| `BuyModal.jsx` | Экран сделки (ПК/мобайл): выбор количества, цена из кэша/котировки, кнопка «Купить/Продать», текст ошибок сервера. Для продажи цена и итог уже включают расходы (`sellExecutionPrice`) — отдельной строки «комиссия» нет. |
+| `profile/TradeHistory.jsx` | История сделок из `GET /api/trades`: группировка по дням, сводка, «Показать ещё» по `beforeId`, понятные сообщения для локального режима/без сессии. `TradeHistory` — модалка (кнопка истории на главной), `TradeHistoryPage` — встроенная вкладка профиля. |
+| `profile/AchievementsPanel.jsx` | Достижения с прогрессом и замками; `compact` — 4 ближайшие карточки для обзора профиля. |
+| `profile/AvatarEditor.jsx` | Кроп/зум/перетаскивание файла на canvas → сжатый data URL 256×256 JPEG (q = 0.82). |
 | `StockExam.jsx` | Мини-экзамен по акции (6 вопросов, `data/exam.js`): сдача без ошибок → `unlockExam` (все блоки и кнопки открыты). При ошибках — разбор с правильными ответами и ссылками на главы. Закрытие сбрасывает попытку. |
 | `GoalModal.jsx`, `AccountModeModal.jsx` | Модалка цели накопления (Dashboard) и переключение режима REAL/песочница (Settings). |
 | `chat/MessageBubble.jsx`, `chat/ThinkingBubble.jsx`, `chat/StockCard.jsx`, `chat/OrderCard.jsx` | Элементы чата: сообщения, «печатает…», карточка бумаги, карточка заявки. |
@@ -176,13 +196,15 @@
 | `data/chatCards.js` | `SUGGEST_TICKERS`, `CHOICE_PHRASES`, `toStockCard()` — маппинг котировки в карточку чата. |
 | `data/outfits.js` | Наряды маскота и правила разблокировки (`resolveOutfit`, `computeUnlocked`, `unlockLabel`). |
 | `data/exam.js` | `STOCK_EXAM` (6 вопросов с `lesson` и `explanation`) и `EXAM_PASS_SCORE` для экзамена в карточке бумаги. Инварианты проверяет `server/tests/exam.test.mjs`. |
+| `data/achievements.js` | `createAchievementStats`, `ACHIEVEMENTS` (10 штук с прогрессом), `evaluateAchievements`, `LEVELS`/`getLevelInfo` — достижения и уровень из реального прогресса. |
 | `data/marketFilters.js` | Пресеты фильтров рынка (цены/изменение) — используются `useMarket`. |
-| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
+| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `updateProfile` (имя ≤ 40, био ≤ 240, аватар), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
-| `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
+| `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `getTrades` (пагинация `beforeId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
 | `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval }`) и бренда бумаги. Кэш котировок живёт в сторе, а не в модуле. |
 | `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте; `qty` — штуки, `lots` — лоты), `fetchQuotes` (`/api/quotes`), `fetchShares`, `fetchDepositLimit`, `requestDeposit`. Ошибки несут `code`/`message` с сервера (например, `LOT_TOO_SMALL`). |
 | `utils/portfolio.js` | Единственное место, где считается «сколько у меня бумаг»: `holdingQty`, `aggregateHoldings` (сливает дубли, средняя цена), `portfolioInvested`. Старые строки без `qty` = 1 шт. |
+| `utils/trade.js` | `sellExecutionPrice` — та же формула, что на сервере: цена продажи с уже включёнными расходами 0,3%; совпадение проверяет `trade.test.mjs`. |
 | `utils/format.js` | Форматтеры: `fmtPrice`, `fmtChange(1)`, `formatCardNumber`, `formatExpiry`, `luhnValid`. |
 | `utils/readiness.js` | `computeReadiness` — готовность к реальному профилю (по достижениям/главам). |
 
@@ -208,7 +230,7 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 
 ## Тесты
 ```bash
-npm test        # node --test: 48 тестов без БД и сети (+3 интеграционных, по умолчанию skip)
+npm test        # node --test: 54 теста без БД и сети (+3 интеграционных, по умолчанию skip)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
@@ -218,8 +240,10 @@ npm run build   # прод-сборка фронта
 `depositedTotal`) → дневной лимит → бонус за первый урок (одноразово, сумма от сервера) →
 сохранение глав/`examPassed` в БД → `PUT /api/state` с `balance` (403) → идемпотентность
 сделки (`replayed: true`, без второго списания) → полную продажу позиции (доходность
-считается от пополнений и не обнуляется) → строку `orders`, вставленную «другим инстансом»
-(видна в `/api/pending`, чужая не видна и не отменяется), а в конце удаляет пользователя.
+считается от пополнений и не обнуляется) → историю `GET /api/trades` (лимит, порядок,
+fallback имени на тикер, `summary`, `nextCursor` и страница по `beforeId`) → строку
+`orders`, вставленную «другим инстансом» (видна в `/api/pending`, чужая не видна и не
+отменяется), а в конце удаляет пользователя.
 `orders.db.test.mjs` отдельно проверяет полный цикл `prepareOrder` → новый инстанс → `confirm`
 (заявка в БД, брокер вызывается ровно один раз), `ratelimit.db.test.mjs` — общее окно
 `rate_limits`, отказ на лишней попытке и `reset`.
@@ -231,15 +255,18 @@ $env:RUN_DB_TESTS='1'; npm test             # PowerShell
 ```
 
 Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1` —
-**51/51 зелёные** (проверено 30.11.2026).
+**57/57 зелёные** (проверено 30.11.2026).
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, сохранение доходности после полной продажи
 (`profitability` от `depositedTotal`), продажа больше остатка, лимит строк портфеля,
-`403 FORBIDDEN_FIELD` для экономических полей, пересчёт штук в лоты для брокерской
+`403 FORBIDDEN_FIELD` для экономических полей, санитайзинг имени/био/аватара (только
+data URL jpeg/png/webp и лимит размера), пересчёт штук в лоты для брокерской
 заявки (`orders.test.mjs`: `lot = 10` → 9 шт. дают `LOT_TOO_SMALL`), валидность
-вопросов экзамена и ссылок на уроки (`exam.test.mjs`) и совпадение подсчёта
-количества на клиенте и сервере.
+вопросов экзамена и ссылок на уроки (`exam.test.mjs`), совпадение подсчёта
+количества на клиенте и сервере, а также формулу `sellExecutionPrice` на всём
+диапазоне цен (цена продажи клиента = цена исполнения сервера, включая крайние
+значения и `null`/`undefined`).
 
 План работ и известные дефекты — [`docs/plan-next.md`](docs/plan-next.md).
 

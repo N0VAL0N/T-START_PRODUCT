@@ -28,6 +28,14 @@ export const logout = () => call('/auth/logout', { method: 'POST' });
 export const getMe = () => call('/me');
 export const putState = (patch) => call('/state', { method: 'PUT', body: patch });
 
+// История сделок текущего пользователя (пагинация по beforeId — id последней
+// загруженной операции). Возвращает { trades, summary, nextCursor }.
+export const getTrades = ({ limit = 30, beforeId = null } = {}) => {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (beforeId) params.set('beforeId', String(beforeId));
+  return call(`/trades?${params.toString()}`);
+};
+
 // ---------- деньги: единственный способ изменить баланс ----------
 // Цену и итоговую экономику считает сервер; клиент присылает только тикер/кол-во.
 // clientOrderId — ключ идемпотентности: повтор с тем же ключом не исполнит сделку дважды.

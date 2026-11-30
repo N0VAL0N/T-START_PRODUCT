@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronLeft, Plus, Minus, ArrowUpRight } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
+import { sellExecutionPrice } from '../utils/trade';
 import Mascot from './Mascot';
 
 // --- ОБЩИЕ ЭЛЕМЕНТЫ ---
@@ -69,23 +70,23 @@ const QuantitySelector = ({ quantity, setQuantity, maxQty = 500 }) => {
 };
 
 // Блок с расчетами: сумма, баланс и остаток — по реальному балансу, без «магии».
+// Для продажи price — уже цена исполнения: расходы включены в неё, отдельной
+// строки комиссии нет (так пользователю не «режет глаз» лишняя цифра).
 const PriceDetails = ({ quantity, price, balance, mode }) => {
   const isSell = mode === 'sell';
   const total = quantity * price;
-  const commission = 0; // Комиссия 0 для демо
-  const totalWithCommission = total + commission;
-  const left = isSell ? balance + totalWithCommission : balance - totalWithCommission;
+  const left = isSell ? balance + total : balance - total;
   const negative = left < 0;
 
   return (
     <div className="mb-6 space-y-3">
       <div className="flex justify-between text-sm">
-        <span className="text-gray-500">Цена за акцию</span>
+        <span className="text-gray-500">{isSell ? 'Цена продажи' : 'Цена за акцию'}</span>
         <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(price)}</span>
       </div>
       <div className="flex justify-between text-sm">
         <span className="text-gray-500">{isSell ? 'Получишь' : 'К оплате'}</span>
-        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(totalWithCommission)}</span>
+        <span className="font-medium text-gray-900 dark:text-white">{fmtPrice(total)}</span>
       </div>
       <div className="flex justify-between text-sm">
         <span className="text-gray-500">На счёте</span>
@@ -144,8 +145,10 @@ export default function BuyModal({
     ? 'Это учебный счёт. Сделка пройдёт мгновенно — зачисление будет учебным.'
     : 'Это учебный счёт. Покупка пройдёт мгновенно — списание будет учебным.';
 
-  // Итог считаем по видимой цене; сервер пересчитает по своей котировке.
-  const total = quantity * (Number(stock?.price) || 0);
+  // Итог считаем по цене исполнения. Для продажи расходы уже внутри неё,
+  // поэтому пользователь видит одну итоговую сумму без строки комиссии.
+  const executionPrice = isSell ? sellExecutionPrice(stock?.price) : Number(stock?.price) || 0;
+  const total = quantity * executionPrice;
   const notEnoughMoney = !isSell && total > balance;
   const nothingToSell = isSell && maxQty < 1;
   const disabled = busy || notEnoughMoney || nothingToSell;
@@ -185,7 +188,7 @@ export default function BuyModal({
           <div>
             <StockCard stock={stock} />
             <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
-            <PriceDetails quantity={quantity} price={stock.price} balance={balance} mode={mode} />
+            <PriceDetails quantity={quantity} price={executionPrice} balance={balance} mode={mode} />
             <ErrorNote text={error || hint} />
           </div>
 
@@ -231,7 +234,7 @@ export default function BuyModal({
 
         <StockCard stock={stock} />
         <QuantitySelector quantity={quantity} setQuantity={setQuantity} maxQty={maxQty} />
-        <PriceDetails quantity={quantity} price={stock.price} balance={balance} mode={mode} />
+        <PriceDetails quantity={quantity} price={executionPrice} balance={balance} mode={mode} />
         <ErrorNote text={error || hint} />
         
         <MascotTip 

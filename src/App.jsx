@@ -9,6 +9,7 @@ import Auth from './pages/Auth';
 import { openSandboxAccount, fetchQuotes } from './services/invest';
 import { getMe, putState, buyShares, sellShares } from './api/auth';
 import { holdingQty } from './utils/portfolio';
+import { sellExecutionPrice } from './utils/trade';
 import { useUserStore } from './store/userStore';
 
 const Market = lazy(() => import('./pages/Market'));
@@ -158,7 +159,6 @@ export default function App() {
   const completeOnboarding = useUserStore((s) => s.completeOnboarding);
   const trackEventAction = useUserStore((s) => s.trackEvent);
   const executeTradeAction = useUserStore((s) => s.executeTrade);
-  const updateAvatarAction = useUserStore((s) => s.updateAvatar);
   const completeChapterAction = useUserStore((s) => s.completeChapter);
   const setSandboxAccountId = useUserStore((s) => s.setSandboxAccountId);
   const setUserDataAction = useUserStore((s) => s.setUserData);
@@ -219,6 +219,7 @@ export default function App() {
   // Баланс, портфель, deals, наряды и sandboxAccountId считает сервер:
   // попытка прислать их → 403 FORBIDDEN_FIELD (см. server/state.mjs).
   const SYNC_FIELDS = [
+    'name', 'bio', 'avatar',
     'chaptersDone', 'achievements', 'champion', 'daysStreak', 'lastStreakDate',
     'goal', 'goalSum', 'accountMode', 'cardMask', 'activeOutfit',
     'tournamentBestPlace', 'friendInvites', 'analytics', 'examPassed',
@@ -310,15 +311,16 @@ export default function App() {
       // Аккаунты выключены на сервере (нет БД/JWT) — режим локальной разработки:
       // считаем в IndexedDB, чтобы игра оставалась работоспособной.
       if (e?.code === 'ACCOUNTS_DISABLED' || e?.status === 503) {
-        if (side === 'sell') sellStock(stock, unit, count);
-        else executeTradeAction(stock, unit, count);
+        // Локальный режим повторяет серверную цену: у продажи расходы уже внутри.
+        const localUnit = side === 'sell' ? sellExecutionPrice(unit) : unit;
+        if (side === 'sell') sellStock(stock, localUnit, count);
+        else executeTradeAction(stock, localUnit, count);
         syncOutfits();
-        return { ok: true, local: true, price: unit, qty: count };
+        return { ok: true, local: true, price: localUnit, qty: count };
       }
       return { ok: false, code: e?.code || 'TRADE_FAILED', message: e?.message || 'Не удалось выполнить сделку.' };
     }
   };
-  const updateAvatar = (base64) => updateAvatarAction(base64);
 
   if (!hasHydrated || !authChecked || auth === 'checking') {
     return (
@@ -358,7 +360,7 @@ export default function App() {
                       <Route path="/buy/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
                       <Route path="/sell/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
                       <Route path="/wardrobe" element={<Wardrobe />} />
-                      <Route path="/profile" element={<Profile userData={userData} updateAvatar={updateAvatar} />} />
+                      <Route path="/profile" element={<Profile userData={userData} />} />
                       <Route path="/settings" element={<SettingsPage userData={userData} />} />
                       <Route path="/tournament" element={<Tournament userData={userData} updateUserData={setUserDataAction} trackEvent={trackEvent} />} />
                       <Route path="/story" element={

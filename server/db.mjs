@@ -6,13 +6,13 @@
 // Схема (создаётся один раз при первом обращении):
 //   users      (id UUID PK, username TEXT UNIQUE, pass_hash TEXT, created_at)
 //   user_state (user_id UUID PK REFERENCES users, data JSONB, updated_at)
-//   trades     (id PK, user_id, client_order_id, ticker, side, qty, price, created_at)
+//   trades     (id PK, user_id, client_order_id, ticker, name, side, qty, price, created_at)
 //   orders     (id PK, user_key, ticker, lots, direction, status, created_at) — заявки брокера
 //   rate_limits(key PK, window_start, count) — общее окно денежных ручек
 //
 // Разделение «защищаемое/локальное»: в user_state лежит только то, что нужно
-// защищать (капитал, портфель, достижения, champion/права на костюмы). Тема,
-// аватар и анимации остаются в IndexedDB и тут не хранятся.
+// защищать (капитал, портфель, достижения, champion/права на костюмы) и публичный
+// профиль (имя, описание, сжатый аватар). Тема и анимации остаются в IndexedDB.
 
 import pg from 'pg';
 
@@ -109,6 +109,7 @@ export function ensureSchema() {
           user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           client_order_id TEXT,
           ticker          TEXT NOT NULL,
+          name            TEXT,
           side            TEXT NOT NULL,
           qty             INTEGER NOT NULL,
           price           INTEGER NOT NULL,
@@ -116,8 +117,14 @@ export function ensureSchema() {
           UNIQUE (user_id, client_order_id)
         );
       `);
+      // Для баз, созданных до появления истории: добавляем имя бумаги, чтобы
+      // профиль показывал «Сбербанк», а не только SBER.
+      await pool.query('ALTER TABLE trades ADD COLUMN IF NOT EXISTS name TEXT');
       await pool.query(`
         CREATE INDEX IF NOT EXISTS trades_user_created_idx ON trades (user_id, created_at DESC);
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS trades_user_id_idx ON trades (user_id, id DESC);
       `);
       // Брокерские заявки. Раньше жили в Map процесса: рестарт/cold start на Vercel
       // терял PENDING_CONFIRM и QUEUED, хотя клиенту сказали «заявка сохранена».
@@ -161,6 +168,10 @@ export function ensureSchema() {
       return true;
     } catch (e) {
       console.warn('[db] ensureSchema failed:', e.message);
+      // Не кэшируем неудачу навсегда: сеть/Neon могут моргнуть при cold start,
+      // а следующий запрос должен попробовать снова. DDL идемпотентен
+      // (CREATE TABLE/INDEX IF NOT EXISTS), поэтому повтор безопасен.
+      schemaReady = null;
       return false;
     }
   })();

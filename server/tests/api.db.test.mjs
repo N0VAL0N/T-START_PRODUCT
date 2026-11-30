@@ -245,6 +245,57 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
         `неожиданная ошибка сделки: ${r.status} ${JSON.stringify(r.json)}`,
       );
     }
+
+    // История сделок: курсор, сводка и имя бумаги. Сделки вставляем напрямую,
+    // чтобы проверка не зависела от доступности брокера (T-Invest может быть не настроен).
+    const historyDb = new Client({ connectionString: cfg.DATABASE_URL });
+    await historyDb.connect();
+    let oldTradeId = null;
+    let newTradeId = null;
+    try {
+      const owner = await historyDb.query('SELECT id FROM users WHERE lower(username) = lower($1)', [username]);
+      const userId = owner.rows[0]?.id;
+      assert.ok(userId, 'временный пользователь существует');
+
+      const older = await historyDb.query(
+        `INSERT INTO trades (user_id, ticker, name, side, qty, price)
+         VALUES ($1, 'SBER', 'Сбербанк', 'sell', 2, 300) RETURNING id`,
+        [userId],
+      );
+      oldTradeId = String(older.rows[0].id);
+      // Старая строка без имени: профиль должен показать тикер, а не пустоту.
+      const newer = await historyDb.query(
+        `INSERT INTO trades (user_id, ticker, name, side, qty, price)
+         VALUES ($1, 'GAZP', NULL, 'buy', 1, 120) RETURNING id`,
+        [userId],
+      );
+      newTradeId = String(newer.rows[0].id);
+
+      r = await call('/api/trades?limit=1');
+      assert.equal(r.status, 200, `trades: ${r.status} ${JSON.stringify(r.json)}`);
+      assert.equal(r.json.trades.length, 1, 'limit соблюдается');
+      assert.equal(r.json.trades[0].id, newTradeId, 'сначала самые свежие');
+      assert.equal(r.json.trades[0].name, 'GAZP', 'пустое имя подменяется тикером');
+      assert.equal(r.json.trades[0].total, 120, 'total = цена × количество');
+      assert.equal(r.json.nextCursor, newTradeId, 'курсор указывает на последнюю строку страницы');
+      assert.ok(r.json.summary.count >= 2, 'сводка считает все сделки пользователя');
+      assert.ok(r.json.summary.buys >= 1 && r.json.summary.sells >= 1, 'сводка различает покупки/продажи');
+      assert.ok(r.json.summary.turnover >= 720, 'оборот = сумма всех исполненных сделок');
+
+      r = await call(`/api/trades?limit=1&beforeId=${newTradeId}`);
+      assert.equal(r.status, 200);
+      assert.equal(r.json.trades[0].id, oldTradeId, 'beforeId отдаёт следующую страницу');
+      assert.equal(r.json.trades[0].name, 'Сбербанк', 'человеческое имя сохраняется');
+
+      r = await call('/api/trades?limit=0');
+      assert.equal(r.status, 200, 'некорректный limit не ломает ручку');
+      assert.ok(r.json.trades.length >= 1, 'limit по умолчанию остаётся рабочим');
+    } finally {
+      if (oldTradeId || newTradeId) {
+        await historyDb.query('DELETE FROM trades WHERE id = ANY($1::bigint[])', [[oldTradeId, newTradeId].filter(Boolean)]);
+      }
+      await historyDb.end();
+    }
   } finally {
     child.kill();
     await new Promise((resolve) => {

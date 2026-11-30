@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil, ArrowRight } from 'lucide-react';
+import { Plus, TrendingUp, TrendingDown, Flame, Loader2, Pencil, ArrowRight, History } from 'lucide-react';
 import Mascot from '../components/Mascot';
 import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
 import GoalModal from '../components/GoalModal';
+import TradeHistory from '../components/profile/TradeHistory';
 import { useUserStore } from '../store/userStore';
 import { aggregateHoldings } from '../utils/portfolio';
 import { fmtPrice } from '../utils/format';
@@ -13,6 +14,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
   const navigate = useNavigate();
   const [depositOpen, setDepositOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const setBalance = useUserStore((s) => s.setBalance);
   const applyEconomy = useUserStore((s) => s.applyEconomy);
   const setGoal = useUserStore((s) => s.setGoal);
@@ -59,6 +61,15 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
         <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">T-Start</h1>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => { trackEvent?.('Открыта история сделок'); setHistoryOpen(true); }}
+            className="p-2.5 rounded-xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 text-gray-500 hover:text-yellow-600 dark:hover:text-yellow-500 transition-colors"
+            aria-label="История сделок"
+            title="История сделок"
+          >
+            <History size={18} />
+          </button>
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-900/40">
             <Flame size={18} className="text-orange-500" />
             <span className="font-bold text-sm text-gray-900 dark:text-white">{userData.daysStreak || 0}</span>
@@ -186,6 +197,7 @@ export default function Dashboard({ userData, onOpenChat, trackEvent }) {
         onSave={(g, v) => setGoal(g, v)}
         onClose={() => setGoalOpen(false)}
       />
+      {historyOpen && <TradeHistory onClose={() => setHistoryOpen(false)} />}
       <DepositModal
         open={depositOpen}
         onClose={() => setDepositOpen(false)}

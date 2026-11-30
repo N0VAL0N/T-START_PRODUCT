@@ -16,6 +16,7 @@ import { sanitizeTicker } from './validators.mjs';
 import {
   START_BALANCE, MAX_SHARES_PER_TRADE, QUEST_REWARD,
   normalizeEconomy, pickEconomy, splitPatch, sanitizeClientPatch, applyTradeToState,
+  sellExecutionPrice,
 } from './state.mjs';
 
 // В dev отдаём клиенту текст ошибки, в проде — только машинный код (без утечек).
@@ -287,7 +288,13 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
     if (!s) return { status: 400, body: { error: 'BAD_SIDE', message: 'side: buy или sell.' } };
     const orderKey = sanitizeOrderId(clientOrderId);
 
-    const price = Math.round(Number(await resolvePrice(t)) || 0);
+    const marketPrice = Math.round(Number(await resolvePrice(t)) || 0);
+    if (marketPrice <= 0) {
+      return { status: 409, body: { error: 'NO_PRICE', message: `Нет актуальной цены по ${t}. Попробуй позже.` } };
+    }
+    // Продажа исполняется по цене, в которую уже включены расходы (без отдельной
+    // строки «комиссия» в ответе и в UI). Покупка — по рыночной цене.
+    const price = s === 'sell' ? sellExecutionPrice(marketPrice) : marketPrice;
     if (price <= 0) {
       return { status: 409, body: { error: 'NO_PRICE', message: `Нет актуальной цены по ${t}. Попробуй позже.` } };
     }
@@ -323,9 +330,9 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
         await writeState(client, user.id, next);
         // Журнал: даже без ключа храним историю (NULL допускает множество строк).
         await client.query(
-          `INSERT INTO trades (user_id, client_order_id, ticker, side, qty, price)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [user.id, orderKey, t, s, q, price],
+          `INSERT INTO trades (user_id, client_order_id, ticker, name, side, qty, price)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [user.id, orderKey, t, stockName, s, q, price],
         );
         return { replayed: false, state: next, trade: { ticker: t, side: s, qty: q, price } };
       });
@@ -344,6 +351,66 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
       const { status, body } = toHttpError(e, { isDev: IS_DEV });
       return { status, body: { ...body, economy: null } };
     }
+  }
+
+  // ---------- история сделок ----------
+  // Отдаём только сделки текущего пользователя. Цена — исполнения (для продажи
+  // уже с включёнными расходами), поэтому отдельного поля «комиссия» нет.
+  async function listTrades(req, { limit = 30, beforeId = null } = {}) {
+    if (!enabled) return disabled();
+    const user = await currentUser(req);
+    if (!user) return { status: 401, body: { error: 'AUTH_REQUIRED', message: 'Войди в профиль, чтобы увидеть историю.' } };
+    await ensureSchema();
+
+    const max = Math.min(100, Math.max(1, Math.floor(Number(limit) || 30)));
+    const before = Number(beforeId);
+    const cursor = Number.isFinite(before) && before > 0 ? String(Math.floor(before)) : null;
+
+    const rows = await query(
+      `SELECT id, ticker, COALESCE(NULLIF(name, ''), ticker) AS name, side, qty, price, created_at
+         FROM trades
+        WHERE user_id = $1
+          AND ($2::bigint IS NULL OR id < $2::bigint)
+        ORDER BY id DESC
+        LIMIT $3`,
+      [user.id, cursor, max],
+    );
+
+    const summaryRes = await query(
+      `SELECT COUNT(*)::int AS count,
+              COUNT(*) FILTER (WHERE side = 'buy')::int AS buys,
+              COUNT(*) FILTER (WHERE side = 'sell')::int AS sells,
+              COALESCE(SUM(price::bigint * qty), 0)::bigint AS turnover
+         FROM trades
+        WHERE user_id = $1`,
+      [user.id],
+    );
+    const summaryRow = summaryRes.rows[0] || {};
+
+    const trades = rows.rows.map((r) => ({
+      id: String(r.id),
+      ticker: r.ticker,
+      name: r.name || r.ticker,
+      side: r.side,
+      qty: Number(r.qty) || 0,
+      price: Number(r.price) || 0,
+      total: (Number(r.price) || 0) * (Number(r.qty) || 0),
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+    }));
+
+    return {
+      status: 200,
+      body: {
+        trades,
+        summary: {
+          count: Number(summaryRow.count) || 0,
+          buys: Number(summaryRow.buys) || 0,
+          sells: Number(summaryRow.sells) || 0,
+          turnover: Number(summaryRow.turnover) || 0,
+        },
+        nextCursor: trades.length === max ? trades[trades.length - 1].id : null,
+      },
+    };
   }
 
   // ---------- пополнение (виртуальные рубли) ----------
@@ -445,7 +512,7 @@ export function createAccounts({ config, invest = null, resolvePrice: priceFn = 
   return {
     enabled, register, login, getMe, updateState, currentUser, issueToken,
     claimSandboxAccount, ownsSandboxAccount, listOwnedAccounts, bindSandboxAccount,
-    applyTrade, applyDeposit, depositStatus,
+    applyTrade, listTrades, applyDeposit, depositStatus,
     // обратная совместимость: sanitizeState теперь = санитайзер клиентских полей
     sanitizeState: sanitizeClientPatch,
   };
