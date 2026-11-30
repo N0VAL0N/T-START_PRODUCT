@@ -3,25 +3,18 @@
 Обновлено: **30.11.2026**. Здесь только **открытые** задачи. Что уже сделано и как устроено —
 в [`README.md`](../README.md) и в истории коммитов (`git log`).
 
-Состояние на 30.11.2026: `npm test` — 46 тестов без БД (+1 интеграционный, по умолчанию `skip`),
-с `RUN_DB_TESTS=1` — **47/47**; `npm run lint` и `npm run build` — чисто; прод — последний коммит `main`.
+Состояние на 30.11.2026: `npm test` — 48 тестов без БД (+2 интеграционных, по умолчанию `skip`),
+с `RUN_DB_TESTS=1` — **50/50**; `npm run lint` и `npm run build` — чисто; прод — последний коммит `main`.
 
 Повторный UI-смоук (пункты 11–17) **закрыт 30.11.2026**: все сценарии работают. Замечания по
 интерфейсу внесены в этом же заходе (экзамен, история, дашборд, бонус за урок) и описаны в README.
 
+Заявки брокера **переведены в БД** (таблица `orders`, `orderStore.mjs`, атомарный захват перед
+брокером, `retryQueued` читает `QUEUED` из Postgres). Рестарт/cold start больше не теряет заявки.
+
 ## 1. Осталось (P1)
 
-### 1.1 Заявки брокера в БД (следующий блок)
-
-`server/orders.mjs` хранит `PENDING_CONFIRM`/`QUEUED` в `new Map()`. Рестарт или cold start
-на Vercel теряет заявки, хотя клиенту уже сказали «заявка сохранена».
-
-- [ ] Таблица `orders (id, user_key, ticker, lots, direction, status, created_at)` в `ensureSchema()`.
-- [ ] `prepareOrder` / `confirmOrder` / `list` / `retryQueued` — асинхронные, читают и пишут БД.
-- [ ] `retryQueued` после старта берёт `QUEUED` из БД, а не из памяти процесса.
-- [ ] Тесты: заявка видна новому инстансу модуля (эмуляция рестарта), чужая заявка → `403`.
-
-### 1.2 Rate-limit денежных ручек в БД
+### 1.1 Rate-limit денежных ручек в БД
 
 `server/ratelimit.mjs` считает окно в памяти процесса — на serverless лимит получается
 per-instance (`/api/trade`, `/api/deposit`, `/api/invest/payin`, `/api/invest/order`).
@@ -39,5 +32,5 @@ per-instance (`/api/trade`, `/api/deposit`, `/api/invest/payin`, `/api/invest/or
 
 ## 3. Приёмка любого блока
 
-`npm test` (46 + 1 `skip`), `RUN_DB_TESTS=1 npm test` (47/47), `npm run lint`, `npm run build` —
+`npm test` (48 + 2 `skip`), `RUN_DB_TESTS=1 npm test` (50/50), `npm run lint`, `npm run build` —
 всё зелёное; README и этот файл обновлены; коммит запушен в `main`.

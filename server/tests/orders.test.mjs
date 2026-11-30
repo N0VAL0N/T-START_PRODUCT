@@ -5,9 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrders, sharesToLots } from '../orders.mjs';
+import { createMemoryOrderStore } from '../orderStore.mjs';
 
 /** Стенд заявок: лот 10, цена 250.6 ₽ за штуку. */
-function makeOrders() {
+function makeOrders({ store = createMemoryOrderStore() } = {}) {
   const calls = [];
   const orders = createOrders({
     investCall: async (method, payload) => {
@@ -21,8 +22,9 @@ function makeOrders() {
       lot: 10,
       uid: 'uid-test',
     }),
+    store,
   });
-  return { orders, calls };
+  return { orders, calls, store };
 }
 
 test('sharesToLots: остаток меньше лота отбрасывается', () => {
@@ -59,7 +61,7 @@ test('заявка по штукам пересчитывается в лоты 
   assert.equal(order.estCost, 2506);
   assert.equal(order.status, 'PENDING_CONFIRM');
   assert.equal(order.ownerKey, 'u:1');
-  assert.match(order.id, /^PO-\d{4}$/);
+  assert.match(order.id, /^PO-[A-Z0-9]{10}$/);
 });
 
 test('меньше одного лота → LOT_TOO_SMALL, брокерская ручка не вызывается', async () => {
@@ -69,7 +71,7 @@ test('меньше одного лота → LOT_TOO_SMALL, брокерская
     (e) => e.code === 'LOT_TOO_SMALL' && e.status === 409 && e.body?.lot === 10 && e.body?.qty === 9,
   );
   assert.equal(calls.length, 0);
-  assert.equal(orders.pendingOrders.size, 0);
+  assert.equal((await orders.list('u:1')).pending.length, 0);
 });
 
 test('лоты без штук работают как раньше: quantity = lot × lots', async () => {
@@ -92,7 +94,7 @@ test('confirmOrder отправляет брокеру штуки и закры�
   assert.equal(calls[0].payload.accountId, 'acc-1');
   assert.equal(calls[0].payload.quantity, '20');
   assert.equal(calls[0].payload.direction, 'ORDER_DIRECTION_BUY');
-  assert.equal(orders.pendingOrders.has(order.id), false);
+  assert.equal((await orders.list('u:1')).pending.length, 0);
 });
 
 test('чужой ownerKey не может подтвердить заявку', async () => {
@@ -103,7 +105,7 @@ test('чужой ownerKey не может подтвердить заявку', 
     (e) => e.code === 'ORDER_NOT_OWNED' && e.status === 403,
   );
   assert.equal(calls.length, 0);
-  assert.equal(orders.pendingOrders.has(order.id), true);
+  assert.equal((await orders.list('u:1')).pending.length, 1);
 });
 
 test('list фильтрует по владельцу и не отдаёт ownerKey', async () => {
@@ -111,8 +113,36 @@ test('list фильтрует по владельцу и не отдаёт owner
   const mine = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
   await orders.prepareOrder({ ticker: 'SBER', shares: 10, direction: 'BUY', ownerKey: 'u:2' });
 
-  const list = orders.list('u:1');
+  const list = await orders.list('u:1');
   assert.equal(list.pending.length, 1);
   assert.equal(list.pending[0].id, mine.id);
   assert.equal('ownerKey' in list.pending[0], false);
+});
+
+test('рестарт: новый инстанс видит PENDING_CONFIRM и QUEUED из хранилища', async () => {
+  const store = createMemoryOrderStore();
+  const first = makeOrders({ store });
+  const pending = await first.orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  const queued = await first.orders.prepareOrder({ ticker: 'SBER', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await first.orders.queueOrder(queued, 'u:1');
+
+  // Новый createOrders — эмуляция cold start: памяти первого инстанса у него нет.
+  const second = makeOrders({ store });
+  const list = await second.orders.list('u:1');
+  assert.deepEqual(list.pending.map((o) => o.id), [pending.id]);
+  assert.deepEqual(list.queued.map((o) => o.id), [queued.id]);
+});
+
+test('retryQueued: новый инстанс исполняет QUEUED из общего хранилища', async () => {
+  const store = createMemoryOrderStore();
+  const first = makeOrders({ store });
+  const queued = await first.orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await first.orders.queueOrder({ ...queued, accountId: 'acc-1' }, 'u:1');
+  await store.update(queued.id, { accountId: 'acc-1' });
+
+  const second = makeOrders({ store });
+  const results = await second.orders.retryQueued('u:1');
+  assert.deepEqual(results, [{ id: queued.id, executed: true }]);
+  assert.equal(second.calls.length, 1, 'заявка ушла брокеру ровно один раз');
+  assert.equal((await second.orders.list('u:1')).queued.length, 0);
 });

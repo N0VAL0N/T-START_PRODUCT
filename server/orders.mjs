@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { apiError } from './errors.mjs';
+import { createMemoryOrderStore } from './orderStore.mjs';
 
 /**
  * Сколько целых лотов покрывает количество штук.
@@ -13,20 +15,27 @@ export function sharesToLots(shares, lot) {
   return Math.floor(s / l);
 }
 
-// Заявки живут в памяти процесса (MVP). Важное: у каждой заявки есть владелец
-// (ownerKey — тот же ключ, что и у счёта песочницы). Без этого любой клиент мог
-// подтвердить/отменить чужую заявку, зная её id.
-export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShare }) {
-  const pendingOrders = new Map();
-  const queuedOrders = new Map();
-  let orderSeq = 1;
-  const nextOrderId = () => `PO-${String(orderSeq++).padStart(4, '0')}`;
+// Заявки живут в хранилище (store): память без БД или таблица orders в Postgres.
+// Важное: у каждой заявки есть владелец (ownerKey — тот же ключ, что и у счёта
+// песочницы). Без этого любой клиент мог подтвердить/отменить чужую заявку, зная id.
+export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShare, store = createMemoryOrderStore() }) {
+  // Случайный id вместо счётчика процесса: после рестарта счётчик начинался бы
+  // заново и мог выдать id уже существующей заявки.
+  const nextOrderId = () => `PO-${randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
 
   function assertOwner(order, ownerKey) {
     if (!order) throw apiError('ORDER_NOT_FOUND', 'Заявка не найдена или уже исполнена.');
-    if (order.ownerKey && ownerKey && order.ownerKey !== ownerKey) {
+    // Если у заявки есть владелец, анонимный клиент (ownerKey = null) тоже не должен
+    // её подтверждать: иначе знание id обходило бы проверку.
+    if (order.ownerKey && order.ownerKey !== ownerKey) {
       throw apiError('ORDER_NOT_OWNED', 'Это заявка другого пользователя.');
     }
+  }
+
+  function publicOrder(order) {
+    if (!order) return order;
+    const { ownerKey: _owner, ...rest } = order;
+    return rest;
   }
 
   /**
@@ -57,10 +66,12 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
       lot, lots: lotsRequested, quantity, direction, price,
       estCost: Math.round(price * quantity), createdAt: Date.now(),
     };
-    pendingOrders.set(id, order);
+    await store.save(order);
     return order;
   }
 
+  // Чистое исполнение у брокера: статус заявки меняет только confirmOrder/retryQueued,
+  // чтобы после падения сети в БД остался понятный статус, а не «полу-исполнено».
   async function executeSandboxOrder(accountId, order) {
     try {
       const resp = await investCall('SandboxService/PostSandboxOrder', {
@@ -68,61 +79,121 @@ export function createOrders({ investCall, fromQ, getQuote, resolveTradeableShar
         direction: order.direction === 'SELL' ? 'ORDER_DIRECTION_SELL' : 'ORDER_DIRECTION_BUY',
         orderType: 'ORDER_TYPE_MARKET',
       });
-      return { executed: true, tradeAvailable: true, order: { ...order, status: 'EXECUTED', accountId, orderId: resp?.orderId || null } };
+      return { executed: true, tradeAvailable: true, brokerOrderId: resp?.orderId || null };
     } catch (e) {
-      return { executed: false, tradeAvailable: false, reason: e.message, order: { ...order, status: 'FAILED_TEMP', accountId } };
+      return { executed: false, tradeAvailable: false, reason: e.message };
     }
   }
 
   async function confirmOrder(accountId, orderId, ownerKey = null) {
-    const order = pendingOrders.get(orderId);
+    const order = await store.get(orderId);
     assertOwner(order, ownerKey);
-    pendingOrders.delete(orderId);
-    const result = await executeSandboxOrder(accountId, order);
-    if (result.executed) return result;
-    return { executed: false, tradeAvailable: false, reason: result.reason, order: { ...order, status: 'COULD_QUEUE', accountId } };
+    if (order.status !== 'PENDING_CONFIRM') {
+      throw apiError('ORDER_NOT_FOUND', 'Заявка не найдена или уже исполнена.');
+    }
+
+    // Атомарный захват: между чтением и отправкой брокеру другой инстанс мог
+    // подтвердить ту же заявку. claim переводит только PENDING_CONFIRM → EXECUTING.
+    const claimed = await store.claim(orderId, 'PENDING_CONFIRM', { status: 'EXECUTING', accountId });
+    if (!claimed) throw apiError('ORDER_NOT_FOUND', 'Заявка уже исполняется или исполнена.');
+
+    const result = await executeSandboxOrder(accountId, claimed);
+    if (result.executed) {
+      const saved = await store.update(orderId, {
+        status: 'EXECUTED', accountId, brokerOrderId: result.brokerOrderId,
+      });
+      return { executed: true, tradeAvailable: true, order: publicOrder(saved) };
+    }
+
+    const saved = await store.update(orderId, { status: 'FAILED_TEMP', accountId });
+    return {
+      executed: false,
+      tradeAvailable: false,
+      reason: result.reason,
+      order: { ...publicOrder(saved), status: 'COULD_QUEUE' },
+    };
   }
 
-  function queueOrder(order, ownerKey = null) {
+  async function queueOrder(order, ownerKey = null) {
     if (!order?.id) throw apiError('ORDER_NOT_FOUND', 'Нечего ставить в очередь.');
-    const q = { ...order, ownerKey: order.ownerKey || ownerKey, status: 'QUEUED', queuedAt: Date.now() };
-    pendingOrders.delete(q.id);
-    queuedOrders.set(q.id, q);
-    return q;
+    // В очередь можно поставить только заявку, которую создал сервер. Раньше
+    // объект из тела запроса принимался на веру — так можно было подделать тикер/лоты.
+    const existing = await store.get(order.id);
+    if (!existing) throw apiError('ORDER_NOT_FOUND', 'Заявка не найдена.');
+    assertOwner(existing, ownerKey);
+    if (!['PENDING_CONFIRM', 'FAILED_TEMP', 'COULD_QUEUE', 'QUEUED'].includes(existing.status)) {
+      throw apiError('ORDER_NOT_FOUND', 'Заявка уже исполнена или отменена.');
+    }
+    if (existing.status === 'QUEUED') return publicOrder(existing);
+
+    // claim, а не update: если параллельно пришло подтверждение, статус уже
+    // сменился и заявку нельзя «вернуть» в очередь поверх EXECUTING.
+    const q = await store.claim(order.id, existing.status, {
+      status: 'QUEUED',
+      ownerKey: existing.ownerKey || ownerKey || null,
+      accountId: existing.accountId || order.accountId || null,
+      queuedAt: Date.now(),
+    });
+    if (!q) throw apiError('ORDER_NOT_FOUND', 'Статус заявки уже изменился.');
+    return publicOrder(q);
   }
 
   /** Поставить в очередь уже существующую серверную заявку (с проверкой владельца). */
-  function queueFromPending(orderId, ownerKey = null) {
-    const order = pendingOrders.get(orderId);
+  async function queueFromPending(orderId, ownerKey = null) {
+    const order = await store.get(orderId);
     assertOwner(order, ownerKey);
+    if (order.status !== 'PENDING_CONFIRM') {
+      throw apiError('ORDER_NOT_FOUND', 'Заявка не найдена или уже исполнена.');
+    }
     return queueOrder(order, ownerKey);
   }
 
-  function cancelOrder(orderId, ownerKey = null) {
-    const order = pendingOrders.get(orderId) || queuedOrders.get(orderId);
+  async function cancelOrder(orderId, ownerKey = null) {
+    const order = await store.get(orderId);
     assertOwner(order, ownerKey);
-    pendingOrders.delete(orderId);
-    queuedOrders.delete(orderId);
+    if (!['PENDING_CONFIRM', 'QUEUED'].includes(order.status)) {
+      throw apiError('ORDER_NOT_FOUND', 'Заявка не найдена или уже исполнена.');
+    }
+    // Отмена тоже атомарная: не перезаписываем EXECUTED, если брокер уже ответил.
+    const canceled = await store.claim(orderId, order.status, { status: 'CANCELLED' });
+    if (!canceled) throw apiError('ORDER_NOT_FOUND', 'Статус заявки уже изменился.');
     return { ok: true };
   }
 
-  function list(ownerKey) {
-    const own = (m) => [...m.values()]
-      .filter((o) => !o.ownerKey || !ownerKey || o.ownerKey === ownerKey)
-      .map(({ ownerKey: _owner, ...rest }) => rest);
-    return { pending: own(pendingOrders), queued: own(queuedOrders) };
+  async function list(ownerKey) {
+    const active = await store.list(ownerKey);
+    return {
+      pending: active.pending.map(publicOrder),
+      queued: active.queued.map(publicOrder),
+    };
   }
 
+  // После рестарта/на другом инстансе очередь читается из store (в проде — из БД),
+  // а не из памяти процесса. Захват QUEUED → EXECUTING не даёт исполнить дважды.
   async function retryQueued(ownerKey = null) {
     const results = [];
-    for (const [id, order] of [...queuedOrders.entries()]) {
-      if (order.ownerKey && ownerKey && order.ownerKey !== ownerKey) continue;
-      const res = await executeSandboxOrder(order.accountId, order);
-      if (res.executed) { queuedOrders.delete(id); results.push({ id, executed: true }); }
-      else { results.push({ id, executed: false }); }
+    const { queued } = await store.list(ownerKey);
+    for (const order of queued) {
+      if (!order.accountId) {
+        results.push({ id: order.id, executed: false, reason: 'NO_ACCOUNT' });
+        continue;
+      }
+      const claimed = await store.claim(order.id, 'QUEUED', { status: 'EXECUTING' });
+      if (!claimed) continue; // другой инстанс уже забрал заявку
+      const res = await executeSandboxOrder(order.accountId, claimed);
+      if (res.executed) {
+        await store.update(order.id, {
+          status: 'EXECUTED', accountId: order.accountId, brokerOrderId: res.brokerOrderId,
+        });
+        results.push({ id: order.id, executed: true });
+      } else {
+        // Оставляем в очереди: следующий retry попробует снова.
+        await store.update(order.id, { status: 'QUEUED', accountId: order.accountId });
+        results.push({ id: order.id, executed: false });
+      }
     }
     return results;
   }
 
-  return { prepareOrder, confirmOrder, queueOrder, queueFromPending, cancelOrder, retryQueued, list, pendingOrders, queuedOrders };
+  return { prepareOrder, confirmOrder, queueOrder, queueFromPending, cancelOrder, retryQueued, list, store };
 }

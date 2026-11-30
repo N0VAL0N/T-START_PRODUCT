@@ -11,7 +11,8 @@ import { createDeposit } from './deposit.mjs';
 import { createStatic } from './static.mjs';
 import { sanitizeHistory, fromQ } from './utils.mjs';
 import { sanitizeTicker, sanitizeLots, sanitizeShares, sanitizeDirection } from './validators.mjs';
-import { initDb } from './db.mjs';
+import { initDb, isDbAvailable } from './db.mjs';
+import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
 import { apiError, toHttpError } from './errors.mjs';
 import { createLimiter, clientIp } from './ratelimit.mjs';
@@ -28,13 +29,23 @@ const IS_DEV = process.env.NODE_ENV !== 'production';
 const IS_SECURE = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' || !!process.env.TSTART_HTTPS;
 const httpsJson = createHttpsJson(root, config);
 const invest = createInvest({ httpsJson, config });
-const orders = createOrders({ investCall: invest.investCall, fromQ, getQuote: invest.getQuote, resolveTradeableShare: invest.resolveTradeableShare });
+
+// --- Аккаунты и заявки (Vercel Postgres / Neon) ---
+// initDb вызываем ДО создания заявок: с БД они пишутся в таблицу orders и
+// переживают рестарт; без DATABASE_URL остаётся память процесса.
+initDb(config);
+const orderStore = isDbAvailable() ? createDbOrderStore() : createMemoryOrderStore();
+const orders = createOrders({
+  investCall: invest.investCall,
+  fromQ,
+  getQuote: invest.getQuote,
+  resolveTradeableShare: invest.resolveTradeableShare,
+  store: orderStore,
+});
 const ai = createAI({ config, invest, orders });
 const deposit = createDeposit({ config });
 const serveStatic = createStatic(root);
 
-// --- Аккаунты (Vercel Postgres / Neon) ---
-initDb(config);
 // invest передаём как источник цен для серверных сделок (клиентскую цену не доверяем).
 const accounts = createAccounts({ config, invest });
 if (!accounts.enabled) {
@@ -364,7 +375,9 @@ async function handler(req, res) {
       try {
         if (!confirm) {
           const order = await orders.prepareOrder({ ticker, lots, shares: qty, direction, ownerKey });
-          return send(res, 200, { executed: false, pending: `${order.id} ${order.ticker} ${order.lots} лот(а) к ${direction === 'SELL' ? 'продаже' : 'покупке'}`, orderId: order.id, ticker: order.ticker, order });
+          // ownerKey — внутренний ключ владельца, клиенту он не нужен.
+          const { ownerKey: _owner, ...safeOrder } = order;
+          return send(res, 200, { executed: false, pending: `${order.id} ${order.ticker} ${order.lots} лот(а) к ${direction === 'SELL' ? 'продаже' : 'покупке'}`, orderId: order.id, ticker: order.ticker, order: safeOrder });
         }
         if (!accountId) return send(res, 400, { executed: false, error: 'NO_ACCOUNT' });
         const key = await requireAccountOwner(req, res, accountId);
@@ -394,9 +407,10 @@ async function handler(req, res) {
     if (path === '/api/invest/queue' && req.method === 'POST') {
       const { order, orderId } = await readBody(req);
       const key = await getUserKey(req);
+      if (!key) return send(res, 401, { error: 'NO_IDENTITY', message: 'Не удалось определить клиента.' });
       try {
         // Приоритет — серверная заявка по id: объект из тела клиент мог подделать.
-        const q = orderId ? orders.queueFromPending(orderId, key) : orders.queueOrder(order, key);
+        const q = orderId ? await orders.queueFromPending(orderId, key) : await orders.queueOrder(order, key);
         return send(res, 200, { order: q });
       } catch (e) {
         const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
@@ -407,8 +421,9 @@ async function handler(req, res) {
     if (path === '/api/invest/cancel' && req.method === 'POST') {
       const { orderId } = await readBody(req);
       const key = await getUserKey(req);
+      if (!key) return send(res, 401, { error: 'NO_IDENTITY', message: 'Не удалось определить клиента.' });
       try {
-        return send(res, 200, orders.cancelOrder(orderId, key));
+        return send(res, 200, await orders.cancelOrder(orderId, key));
       } catch (e) {
         const { status, body: err } = toHttpError(e, { isDev: IS_DEV });
         return send(res, status, err);
@@ -417,13 +432,15 @@ async function handler(req, res) {
 
     if (path === '/api/pending') {
       const key = await getUserKey(req);
-      return send(res, 200, orders.list(key));
+      if (!key) return send(res, 401, { error: 'NO_IDENTITY', message: 'Не удалось определить клиента.' });
+      return send(res, 200, await orders.list(key));
     }
 
     if (path === '/api/pending/retry' && req.method === 'POST') {
       const key = await getUserKey(req);
+      if (!key) return send(res, 401, { error: 'NO_IDENTITY', message: 'Не удалось определить клиента.' });
       const results = await orders.retryQueued(key);
-      return send(res, 200, { results, queued: orders.list(key).queued });
+      return send(res, 200, { results, queued: (await orders.list(key)).queued });
     }
 
     if (path === '/api/mcp' && req.method === 'POST') {

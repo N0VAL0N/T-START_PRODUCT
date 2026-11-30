@@ -7,6 +7,7 @@
 //   users      (id UUID PK, username TEXT UNIQUE, pass_hash TEXT, created_at)
 //   user_state (user_id UUID PK REFERENCES users, data JSONB, updated_at)
 //   trades     (id PK, user_id, client_order_id, ticker, side, qty, price, created_at)
+//   orders     (id PK, user_key, ticker, lots, direction, status, created_at) — заявки брокера
 //
 // Разделение «защищаемое/локальное»: в user_state лежит только то, что нужно
 // защищать (капитал, портфель, достижения, champion/права на костюмы). Тема,
@@ -117,6 +118,32 @@ export function ensureSchema() {
       await pool.query(`
         CREATE INDEX IF NOT EXISTS trades_user_created_idx ON trades (user_id, created_at DESC);
       `);
+      // Брокерские заявки. Раньше жили в Map процесса: рестарт/cold start на Vercel
+      // терял PENDING_CONFIRM и QUEUED, хотя клиенту сказали «заявка сохранена».
+      // status: PENDING_CONFIRM → EXECUTING → EXECUTED/FAILED_TEMP; QUEUED → …
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS orders (
+          id              TEXT PRIMARY KEY,
+          user_key        TEXT,
+          ticker          TEXT NOT NULL,
+          instrument_id   TEXT,
+          lot             INTEGER NOT NULL DEFAULT 1,
+          lots            INTEGER NOT NULL DEFAULT 1,
+          quantity        INTEGER NOT NULL,
+          direction       TEXT NOT NULL,
+          price           DOUBLE PRECISION,
+          est_cost        BIGINT,
+          status          TEXT NOT NULL DEFAULT 'PENDING_CONFIRM',
+          account_id      TEXT,
+          broker_order_id TEXT,
+          created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+          queued_at       TIMESTAMPTZ,
+          updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS orders_user_status_idx ON orders (user_key, status, created_at DESC);
+      `);
       return true;
     } catch (e) {
       console.warn('[db] ensureSchema failed:', e.message);
@@ -129,6 +156,16 @@ export function ensureSchema() {
 export function query(text, params) {
   if (!pool) throw new Error('DB_UNAVAILABLE');
   return pool.query(text, params);
+}
+
+// Для тестов: закрыть пул, чтобы node --test не ждал idle-соединения.
+export async function closeDb() {
+  if (!pool) return;
+  const p = pool;
+  pool = null;
+  available = false;
+  schemaReady = null;
+  await p.end();
 }
 
 /**

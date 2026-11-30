@@ -169,6 +169,43 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     r = await call('/api/me');
     assert.equal(r.json?.state?.goal ?? r.json?.goal, 'Интеграционный тест', 'косметика сохраняется');
 
+    // Заявки в БД: строка, вставленная «другим инстансом», видна через /api/pending.
+    // Это проверяет, что очередь читается из orders, а не из Map процесса.
+    const ordersDb = new Client({ connectionString: cfg.DATABASE_URL });
+    await ordersDb.connect();
+    const ownOrderId = `PO-TEST-${Date.now().toString(36).toUpperCase()}`;
+    const foreignOrderId = `PO-FOREIGN-${Date.now().toString(36).toUpperCase()}`;
+    try {
+      const owner = await ordersDb.query('SELECT id FROM users WHERE lower(username) = lower($1)', [username]);
+      const userKey = `u:${owner.rows[0].id}`;
+      const insert = (id, key) => ordersDb.query(
+        `INSERT INTO orders
+           (id, user_key, ticker, lot, lots, quantity, direction, price, est_cost, status)
+         VALUES ($1, $2, 'SBER', 1, 1, 1, 'BUY', 250, 250, 'PENDING_CONFIRM')`,
+        [id, key],
+      );
+      await insert(ownOrderId, userKey);
+      await insert(foreignOrderId, 'u:foreign-test');
+
+      r = await call('/api/pending');
+      assert.equal(r.status, 200);
+      assert.ok(r.json.pending.some((o) => o.id === ownOrderId), 'своя заявка видна из БД');
+      assert.ok(!r.json.pending.some((o) => o.id === foreignOrderId), 'чужая заявка не попадает в список');
+      assert.equal('ownerKey' in (r.json.pending.find((o) => o.id === ownOrderId) || {}), false);
+
+      r = await call('/api/invest/cancel', { method: 'POST', body: { orderId: foreignOrderId } });
+      assert.equal(r.status, 403, 'чужую заявку нельзя отменить');
+      assert.equal(r.json.error, 'ORDER_NOT_OWNED');
+
+      r = await call('/api/invest/cancel', { method: 'POST', body: { orderId: ownOrderId } });
+      assert.equal(r.status, 200, `отмена своей заявки: ${r.status} ${JSON.stringify(r.json)}`);
+      const saved = await ordersDb.query('SELECT status FROM orders WHERE id = $1', [ownOrderId]);
+      assert.equal(saved.rows[0]?.status, 'CANCELLED', 'отмена сохранена в БД');
+    } finally {
+      await ordersDb.query('DELETE FROM orders WHERE id = ANY($1::text[])', [[ownOrderId, foreignOrderId]]);
+      await ordersDb.end();
+    }
+
     // Идемпотентность сделки: повтор с тем же clientOrderId не исполняется второй раз.
     // Цена берётся у брокера; если T-Invest не настроен, сделка невозможна — пропускаем.
     const orderId = `itest${Date.now().toString(36)}`;
