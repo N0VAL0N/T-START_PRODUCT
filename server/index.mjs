@@ -15,7 +15,7 @@ import { initDb, isDbAvailable } from './db.mjs';
 import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
 import { apiError, toHttpError } from './errors.mjs';
-import { createLimiter, clientIp } from './ratelimit.mjs';
+import { createLimiter, createDbLimiter, clientIp } from './ratelimit.mjs';
 
 import { buildSessionCookie, buildClearCookie, parseCookies } from './auth.mjs';
 
@@ -57,18 +57,28 @@ if (!accounts.enabled) {
 const authLimiter = createLimiter({ windowMs: 60_000, max: 10 });
 // ИИ-чат: 20 сообщений в минуту (платный ключ + внешние квоты).
 const chatLimiter = createLimiter({ windowMs: 60_000, max: 20 });
-// Деньги: сделки/пополнения — 30 операций в минуту.
-const moneyLimiter = createLimiter({ windowMs: 60_000, max: 30 });
+// Деньги: сделки/пополнения/заявки — 30 операций в минуту на владельца.
+// С БД окно общее для инстансов, без БД — память процесса.
+const moneyLimiter = isDbAvailable()
+  ? createDbLimiter({ windowMs: 60_000, max: 30 })
+  : createLimiter({ windowMs: 60_000, max: 30 });
 
 /** true — запрос отклонён (ответ уже отправлен). */
-function tooMany(res, limiter, key) {
-  const r = limiter.hit(key);
+async function tooMany(res, limiter, key) {
+  const r = await limiter.hit(key);
   if (r.ok) return false;
   send(res, 429, {
     error: 'RATE_LIMITED',
     message: `Слишком много запросов. Повтори через ${r.retryAfter} с.`,
   }, { 'Retry-After': String(r.retryAfter) });
   return true;
+}
+
+// Общий ключ денежных ручек: владелец (u:… / c:…), иначе IP. Один и тот же
+// ключ у trade/deposit/order/payin — лимит нельзя обойти сменой эндпоинта.
+async function moneyLimitKey(req) {
+  const key = await getUserKey(req);
+  return `money:${key || `ip:${clientIp(req)}`}`;
 }
 
 function send(res, status, obj, extraHeaders = {}) {
@@ -167,7 +177,7 @@ async function handler(req, res) {
     // ---------- Аккаунты ----------
     if (path === '/api/auth/register' && req.method === 'POST') {
       const ip = clientIp(req);
-      if (tooMany(res, authLimiter, `reg:${ip}`)) return;
+      if (await tooMany(res, authLimiter, `reg:${ip}`)) return;
       const body = await readBody(req);
       const r = await accounts.register({ username: body.username, password: body.password });
       if (r.setSession) {
@@ -179,7 +189,7 @@ async function handler(req, res) {
 
     if (path === '/api/auth/login' && req.method === 'POST') {
       const ip = clientIp(req);
-      if (tooMany(res, authLimiter, `login:${ip}`)) return;
+      if (await tooMany(res, authLimiter, `login:${ip}`)) return;
       const body = await readBody(req);
       const r = await accounts.login({ username: body.username, password: body.password });
       if (r.setSession) {
@@ -211,7 +221,7 @@ async function handler(req, res) {
     // ---------- Сделки: единственный путь изменения денег на сервере ----------
     // /api/trade/buy | /api/trade/sell (или /api/trade с side в теле).
     if ((path === '/api/trade' || path === '/api/trade/buy' || path === '/api/trade/sell') && req.method === 'POST') {
-      if (tooMany(res, moneyLimiter, `trade:${clientIp(req)}`)) return;
+      if (await tooMany(res, moneyLimiter, await moneyLimitKey(req))) return;
       const body = await readBody(req);
       const side = path.endsWith('/sell') ? 'sell' : path.endsWith('/buy') ? 'buy' : body?.side;
       const r = await accounts.applyTrade(req, {
@@ -275,7 +285,7 @@ async function handler(req, res) {
     }
 
     if (path === '/api/ai/chat' && req.method === 'POST') {
-      if (tooMany(res, chatLimiter, `chat:${clientIp(req)}`)) return;
+      if (await tooMany(res, chatLimiter, `chat:${clientIp(req)}`)) return;
       const body = await readBody(req);
       // ownerKey — чтобы подготовленная в чате заявка принадлежала этому клиенту.
       const ownerKey = await getUserKey(req);
@@ -289,7 +299,7 @@ async function handler(req, res) {
       const key = await requireAccountOwner(req, res, accountId);
       if (!key) return;
       // Денежная ручка: тот же лимитер, что у сделок/пополнений (ключ — владелец счёта).
-      if (tooMany(res, moneyLimiter, `payin:${key}`)) return;
+      if (await tooMany(res, moneyLimiter, `money:${key}`)) return;
       const r = await invest.sandboxPayIn(accountId, rub);
       return send(res, 200, r);
     }
@@ -306,7 +316,7 @@ async function handler(req, res) {
     }
 
     if (path === '/api/deposit' && req.method === 'POST') {
-      if (tooMany(res, moneyLimiter, `deposit:${clientIp(req)}`)) return;
+      if (await tooMany(res, moneyLimiter, await moneyLimitKey(req))) return;
       const body = await readBody(req);
       if (accounts.enabled) {
         // Начисление на баланс + проверка дневного лимита — в одной транзакции.
@@ -357,7 +367,7 @@ async function handler(req, res) {
     }
 
     if (path === '/api/invest/order' && req.method === 'POST') {
-      if (tooMany(res, moneyLimiter, `order:${clientIp(req)}`)) return;
+      if (await tooMany(res, moneyLimiter, await moneyLimitKey(req))) return;
       const body = await readBody(req);
       let ticker, lots, direction, qty = null;
       try {

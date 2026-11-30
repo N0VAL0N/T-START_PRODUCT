@@ -8,6 +8,7 @@
 //   user_state (user_id UUID PK REFERENCES users, data JSONB, updated_at)
 //   trades     (id PK, user_id, client_order_id, ticker, side, qty, price, created_at)
 //   orders     (id PK, user_key, ticker, lots, direction, status, created_at) — заявки брокера
+//   rate_limits(key PK, window_start, count) — общее окно денежных ручек
 //
 // Разделение «защищаемое/локальное»: в user_state лежит только то, что нужно
 // защищать (капитал, портфель, достижения, champion/права на костюмы). Тема,
@@ -143,6 +144,19 @@ export function ensureSchema() {
       `);
       await pool.query(`
         CREATE INDEX IF NOT EXISTS orders_user_status_idx ON orders (user_key, status, created_at DESC);
+      `);
+      // Окно денежного rate-limit. Ключ общий для всех денежных ручек, поэтому
+      // лимит не обходится сменой эндпоинта; таблица переживает cold start.
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS rate_limits (
+          key          TEXT PRIMARY KEY,
+          window_start TIMESTAMPTZ NOT NULL,
+          count        INTEGER NOT NULL,
+          updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS rate_limits_window_idx ON rate_limits (window_start);
       `);
       return true;
     } catch (e) {

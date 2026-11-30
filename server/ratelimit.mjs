@@ -1,10 +1,14 @@
-// ===== Простой rate-limit в памяти процесса =====
-// Зачем: логин/регистрация без ограничений → перебор паролей; /api/ai/chat без
-// лимита → выжигание платного ключа ИИ и внешних квот.
+// ===== Rate-limit =====
+// Два режима:
+//  - память процесса (логин/регистрация, ИИ-чат, локальная разработка);
+//  - Postgres для денежных ручек: окно общее для всех инстансов, поэтому
+//    /api/trade, /api/deposit, /api/invest/payin и /api/invest/order нельзя
+//    обойти, переключаясь между cold start'ами Vercel.
 //
-// Ограничение: счётчики живут в памяти инстанса. На Vercel/Amvera при нескольких
-// инстансах лимит «на инстанс» — для MVP это приемлемо (защита от простого
-// перебора/флуда), при необходимости легко заменить на Redis.
+// Ключ денежных ручек общий (`money:<владелец>`), а не «trade:IP / deposit:IP»:
+// иначе лимит обходился бы другим эндпоинтом.
+
+import { ensureSchema, query } from './db.mjs';
 
 /**
  * @param {{ windowMs: number, max: number }} opts окно и число запросов в нём
@@ -48,6 +52,65 @@ export function createLimiter({ windowMs, max }) {
     /** Текущее число отслеживаемых ключей (для диагностики). */
     size() {
       return hits.size;
+    },
+  };
+}
+
+/**
+ * Лимитер окна в Postgres. При недоступности БД откатывается на память
+ * (fail-open по доступности, но не по безопасности: счётчик продолжает работать).
+ * @param {{ windowMs: number, max: number }} opts
+ */
+export function createDbLimiter({ windowMs, max }) {
+  const memory = createLimiter({ windowMs, max });
+
+  async function dbHit(key) {
+    const ready = await ensureSchema();
+    if (!ready) throw new Error('DB_UNAVAILABLE');
+    const { rows } = await query(
+      `INSERT INTO rate_limits (key, window_start, count)
+       VALUES ($1, now(), 1)
+       ON CONFLICT (key) DO UPDATE SET
+         window_start = CASE
+           WHEN rate_limits.window_start <= now() - ($2::int * interval '1 millisecond')
+           THEN now() ELSE rate_limits.window_start END,
+         count = CASE
+           WHEN rate_limits.window_start <= now() - ($2::int * interval '1 millisecond')
+           THEN 1 ELSE rate_limits.count + 1 END,
+         updated_at = now()
+       RETURNING window_start, count`,
+      [String(key ?? 'unknown'), windowMs],
+    );
+    const rec = rows[0];
+    const count = Number(rec.count);
+    const resetAt = new Date(rec.window_start).getTime() + windowMs;
+    if (count > max) {
+      return {
+        ok: false,
+        remaining: 0,
+        retryAfter: Math.max(1, Math.ceil((resetAt - Date.now()) / 1000)),
+      };
+    }
+    return { ok: true, remaining: Math.max(0, max - count), retryAfter: 0 };
+  }
+
+  return {
+    async hit(key) {
+      try {
+        return await dbHit(key);
+      } catch {
+        return memory.hit(key);
+      }
+    },
+    async reset(key) {
+      memory.reset(key);
+      try {
+        const ready = await ensureSchema();
+        if (ready) await query('DELETE FROM rate_limits WHERE key = $1', [String(key ?? 'unknown')]);
+      } catch { /* память уже сброшена */ }
+    },
+    size() {
+      return memory.size();
     },
   };
 }

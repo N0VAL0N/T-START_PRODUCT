@@ -58,6 +58,10 @@
   таблица `orders` в Postgres (`orderStore.mjs`), `retryQueued` читает очередь из БД после
   рестарта/cold start. Перед отправкой брокеру заявка атомарно захватывается (`claim`), поэтому
   два инстанса не исполнят её дважды. Без `DATABASE_URL` остаётся память — для локальной разработки.
+- **Rate-limit денежных ручек в БД.** Окно (30 операций/мин) хранится в `rate_limits` и общее
+  для `/api/trade`, `/api/deposit`, `/api/invest/payin`, `/api/invest/order`; ключ —
+  `money:<владелец>`, поэтому лимит не обходится сменой эндпоинта. При недоступности БД
+  лимитер откатывается на память процесса. Логин и ИИ-чат по-прежнему считаются в памяти.
 
 ---
 
@@ -71,9 +75,9 @@
 | `auth.mjs` | Регистрация/вход/выход и сессия в httpOnly-cookie (HMAC-JWT на `JWT_SECRET`). Без `JWT_SECRET` аккаунты выключены (fail-closed). |
 | `accounts.mjs` | **Экономика на сервере**: `GET /api/me`, `PUT /api/state`, сделки (идемпотентные по `clientOrderId`), пополнения, дневной лимит, права на счёт песочницы. Всё денежное — внутри транзакции с `SELECT … FOR UPDATE`. |
 | `state.mjs` | Чистая модель состояния (без БД): `normalizeEconomy`, `applyTradeToState`, `splitPatch` (что клиенту можно, а что нет), правила нарядов (`deriveOutfits`), константы `QUEST_REWARD`, `MAX_HOLDING_ROWS`. Её же покрывают тесты. |
-| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы (`users`, `user_state`, `deposits`, `sandbox_accounts`, `trades` с `UNIQUE (user_id, client_order_id)`, `orders`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
+| `db.mjs` | Пул Postgres (Vercel/Neon), ленивые миграции схемы (`users`, `user_state`, `deposits`, `sandbox_accounts`, `trades` с `UNIQUE (user_id, client_order_id)`, `orders`, `rate_limits`), `withTransaction`, `closeDb` для тестов. Нет `DATABASE_URL` — аккаунты и БД-заявки отключаются, остальное работает. |
 | `errors.mjs` | Единый формат ошибок: `apiError` (`code` → HTTP-статус) и `toHttpError` (детали 5xx наружу не уходят). |
-| `ratelimit.mjs` | Лимитеры по ключу (IP/пользователь): AI-чат и денежные ручки. |
+| `ratelimit.mjs` | Лимитеры по ключу: `createLimiter` (память — логин, ИИ-чат) и `createDbLimiter` (окно в `rate_limits`, общее для инстансов — денежные ручки). |
 | `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку. |
 | `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель, свечи. |
 | `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `EXECUTING` → `EXECUTED`/`FAILED_TEMP`, `QUEUED` для ретраев. `sharesToLots()` пересчитывает штуки в лоты по `lot` из справочника MOEX (меньше лота → `409 LOT_TOO_SMALL`). Заявка принадлежит владельцу (`ownerKey`), чужие id → `403 ORDER_NOT_OWNED`. Перед брокером — атомарный `claim`, поэтому повтор/второй инстанс не исполнят заявку дважды. Все методы async, хранилище инжектится. |
@@ -82,7 +86,7 @@
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, рестарт/retry на общем store), `exam` (валидность вопросов и ссылок на уроки) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db` и `orders.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
+| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты, рестарт/retry на общем store), `exam` (валидность вопросов и ссылок на уроки) — без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db`, `orders.db`, `ratelimit.db` — интеграционные с Postgres (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -106,6 +110,7 @@
 | `POST /api/invest/payin` | пополнение брокерского счёта песочницы: только свой `accountId`, под денежным лимитером (ключ — владелец счёта) |
 | `POST /api/invest/order` | брокерская заявка: `{ accountId, ticker, qty? \| lots?, direction?, confirm? }`. `qty` — **штуки** (как в игре), сервер делит их на `lot` MOEX; меньше лота → `409 LOT_TOO_SMALL` без создания заявки. `lots` — для AI-чата и старых клиентов. `confirm: false` только готовит заявку (`PENDING_CONFIRM`) и сохраняет её в `orders` |
 | `POST /api/invest/confirm` / `queue` / `cancel` | подтверждение/очередь/отмена заявки только своего владельца; `queue`/`cancel` без идентичности → `401 NO_IDENTITY`, чужая заявка → `403 ORDER_NOT_OWNED`. `confirm` атомарно захватывает `PENDING_CONFIRM` → `EXECUTING` |
+| Rate-limit денежных ручек | `/api/trade`, `/api/deposit`, `/api/invest/payin`, `/api/invest/order` делят одно окно `money:<владелец>` (30/мин) в таблице `rate_limits`; ответ `429 RATE_LIMITED` с `Retry-After`. |
 | `GET /api/pending` / `POST /api/pending/retry` | активные `PENDING_CONFIRM`/`QUEUED` из БД (только свои, без `ownerKey`) и повтор очереди; `retryQueued` берёт `QUEUED` из Postgres, поэтому переживает рестарт |
 
 Модель портфеля: **одна строка на тикер** `{ ticker, name, price = средняя цена покупки, qty }`.
@@ -203,7 +208,7 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 
 ## Тесты
 ```bash
-npm test        # node --test: 48 тестов без БД и сети (+2 интеграционных, по умолчанию skip)
+npm test        # node --test: 48 тестов без БД и сети (+3 интеграционных, по умолчанию skip)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
@@ -216,8 +221,9 @@ npm run build   # прод-сборка фронта
 считается от пополнений и не обнуляется) → строку `orders`, вставленную «другим инстансом»
 (видна в `/api/pending`, чужая не видна и не отменяется), а в конце удаляет пользователя.
 `orders.db.test.mjs` отдельно проверяет полный цикл `prepareOrder` → новый инстанс → `confirm`
-(заявка в БД, брокер вызывается ровно один раз).
-По умолчанию оба **пропускаются**; чтобы включить:
+(заявка в БД, брокер вызывается ровно один раз), `ratelimit.db.test.mjs` — общее окно
+`rate_limits`, отказ на лишней попытке и `reset`.
+По умолчанию все три **пропускаются**; чтобы включить:
 
 ```bash
 RUN_DB_TESTS=1 npm test                     # bash
@@ -225,7 +231,7 @@ $env:RUN_DB_TESTS='1'; npm test             # PowerShell
 ```
 
 Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1` —
-**50/50 зелёные** (проверено 30.11.2026).
+**51/51 зелёные** (проверено 30.11.2026).
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, сохранение доходности после полной продажи
