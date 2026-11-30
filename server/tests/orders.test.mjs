@@ -1,0 +1,118 @@
+// ===== Тесты серверных заявок (штуки → лоты) =====
+// Игровая экономика считает бумаги штуками, брокер — лотами. Пересчёт обязан
+// происходить на сервере: для GAZP (lot = 10) покупка 2 шт. не должна превращаться
+// в 20 бумаг у брокера. Сеть и БД не нужны — investCall/котировки подменяются.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createOrders, sharesToLots } from '../orders.mjs';
+
+/** Стенд заявок: лот 10, цена 250.6 ₽ за штуку. */
+function makeOrders() {
+  const calls = [];
+  const orders = createOrders({
+    investCall: async (method, payload) => {
+      calls.push({ method, payload });
+      return { orderId: 'broker-order-1' };
+    },
+    fromQ: () => 0,
+    getQuote: async () => ({ priceExact: 250.6 }),
+    resolveTradeableShare: async (ticker) => ({
+      ticker: String(ticker).toUpperCase(),
+      lot: 10,
+      uid: 'uid-test',
+    }),
+  });
+  return { orders, calls };
+}
+
+test('sharesToLots: остаток меньше лота отбрасывается', () => {
+  assert.equal(sharesToLots(10, 10), 1);
+  assert.equal(sharesToLots(19, 10), 1);
+  assert.equal(sharesToLots(20, 10), 2);
+  assert.equal(sharesToLots(25, 10), 2);
+  assert.equal(sharesToLots(500, 1), 500);
+});
+
+test('sharesToLots: меньше лота → 0, битые входы → 0', () => {
+  assert.equal(sharesToLots(9, 10), 0);
+  assert.equal(sharesToLots(0, 10), 0);
+  assert.equal(sharesToLots(-5, 10), 0);
+  assert.equal(sharesToLots(Number.NaN, 10), 0);
+  assert.equal(sharesToLots('abc', 10), 0);
+});
+
+test('sharesToLots: некорректный lot трактуется как 1', () => {
+  assert.equal(sharesToLots(7, 0), 7);
+  assert.equal(sharesToLots(7, null), 7);
+  assert.equal(sharesToLots(7, 'abc'), 7);
+});
+
+test('заявка по штукам пересчитывается в лоты на сервере', async () => {
+  const { orders } = makeOrders();
+  const order = await orders.prepareOrder({ ticker: 'gazp', shares: 12, direction: 'BUY', ownerKey: 'u:1' });
+
+  assert.equal(order.ticker, 'GAZP');
+  assert.equal(order.lot, 10);
+  assert.equal(order.lots, 1);
+  assert.equal(order.quantity, 10);
+  assert.equal(order.price, 250.6);
+  assert.equal(order.estCost, 2506);
+  assert.equal(order.status, 'PENDING_CONFIRM');
+  assert.equal(order.ownerKey, 'u:1');
+  assert.match(order.id, /^PO-\d{4}$/);
+});
+
+test('меньше одного лота → LOT_TOO_SMALL, брокерская ручка не вызывается', async () => {
+  const { orders, calls } = makeOrders();
+  await assert.rejects(
+    () => orders.prepareOrder({ ticker: 'GAZP', shares: 9, direction: 'BUY', ownerKey: 'u:1' }),
+    (e) => e.code === 'LOT_TOO_SMALL' && e.status === 409 && e.body?.lot === 10 && e.body?.qty === 9,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(orders.pendingOrders.size, 0);
+});
+
+test('лоты без штук работают как раньше: quantity = lot × lots', async () => {
+  const { orders } = makeOrders();
+  const order = await orders.prepareOrder({ ticker: 'GAZP', lots: 2, direction: 'SELL', ownerKey: 'u:1' });
+  assert.equal(order.lots, 2);
+  assert.equal(order.quantity, 20);
+  assert.equal(order.direction, 'SELL');
+});
+
+test('confirmOrder отправляет брокеру штуки и закрывает заявку', async () => {
+  const { orders, calls } = makeOrders();
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 25, direction: 'BUY', ownerKey: 'u:1' });
+  assert.equal(order.quantity, 20);
+
+  const result = await orders.confirmOrder('acc-1', order.id, 'u:1');
+  assert.equal(result.executed, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'SandboxService/PostSandboxOrder');
+  assert.equal(calls[0].payload.accountId, 'acc-1');
+  assert.equal(calls[0].payload.quantity, '20');
+  assert.equal(calls[0].payload.direction, 'ORDER_DIRECTION_BUY');
+  assert.equal(orders.pendingOrders.has(order.id), false);
+});
+
+test('чужой ownerKey не может подтвердить заявку', async () => {
+  const { orders, calls } = makeOrders();
+  const order = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await assert.rejects(
+    () => orders.confirmOrder('acc-2', order.id, 'u:2'),
+    (e) => e.code === 'ORDER_NOT_OWNED' && e.status === 403,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(orders.pendingOrders.has(order.id), true);
+});
+
+test('list фильтрует по владельцу и не отдаёт ownerKey', async () => {
+  const { orders } = makeOrders();
+  const mine = await orders.prepareOrder({ ticker: 'GAZP', shares: 10, direction: 'BUY', ownerKey: 'u:1' });
+  await orders.prepareOrder({ ticker: 'SBER', shares: 10, direction: 'BUY', ownerKey: 'u:2' });
+
+  const list = orders.list('u:1');
+  assert.equal(list.pending.length, 1);
+  assert.equal(list.pending[0].id, mine.id);
+  assert.equal('ownerKey' in list.pending[0], false);
+});

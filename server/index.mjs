@@ -10,7 +10,7 @@ import { createOrders } from './orders.mjs';
 import { createDeposit } from './deposit.mjs';
 import { createStatic } from './static.mjs';
 import { sanitizeHistory, fromQ } from './utils.mjs';
-import { sanitizeTicker, sanitizeLots, sanitizeDirection } from './validators.mjs';
+import { sanitizeTicker, sanitizeLots, sanitizeShares, sanitizeDirection } from './validators.mjs';
 import { initDb } from './db.mjs';
 import { createAccounts } from './accounts.mjs';
 import { apiError, toHttpError } from './errors.mjs';
@@ -277,6 +277,8 @@ async function handler(req, res) {
       // Пополнять брокерский счёт можно только свой.
       const key = await requireAccountOwner(req, res, accountId);
       if (!key) return;
+      // Денежная ручка: тот же лимитер, что у сделок/пополнений (ключ — владелец счёта).
+      if (tooMany(res, moneyLimiter, `payin:${key}`)) return;
       const r = await invest.sandboxPayIn(accountId, rub);
       return send(res, 200, r);
     }
@@ -346,11 +348,14 @@ async function handler(req, res) {
     if (path === '/api/invest/order' && req.method === 'POST') {
       if (tooMany(res, moneyLimiter, `order:${clientIp(req)}`)) return;
       const body = await readBody(req);
-      let ticker, lots, direction;
+      let ticker, lots, direction, qty = null;
       try {
         ticker = sanitizeTicker(body.ticker);
         lots = sanitizeLots(body.lots);
         direction = sanitizeDirection(body.direction);
+        // qty — штуки (приходят из игровой экономики). Сервер сам пересчитает их
+        // в лоты по справочнику MOEX: клиент не должен решать, сколько бумаг купит брокер.
+        if (body.qty != null) qty = sanitizeShares(body.qty);
       } catch (e) {
         return send(res, 400, { executed: false, error: e.message });
       }
@@ -358,13 +363,13 @@ async function handler(req, res) {
       const ownerKey = await getUserKey(req);
       try {
         if (!confirm) {
-          const order = await orders.prepareOrder({ ticker, lots, direction, ownerKey });
+          const order = await orders.prepareOrder({ ticker, lots, shares: qty, direction, ownerKey });
           return send(res, 200, { executed: false, pending: `${order.id} ${order.ticker} ${order.lots} лот(а) к ${direction === 'SELL' ? 'продаже' : 'покупке'}`, orderId: order.id, ticker: order.ticker, order });
         }
         if (!accountId) return send(res, 400, { executed: false, error: 'NO_ACCOUNT' });
         const key = await requireAccountOwner(req, res, accountId);
         if (!key) return;
-        const order = await orders.prepareOrder({ ticker, lots, direction, ownerKey: key });
+        const order = await orders.prepareOrder({ ticker, lots, shares: qty, direction, ownerKey: key });
         const result = await orders.confirmOrder(accountId, order.id, key);
         return send(res, 200, result);
       } catch (e) {

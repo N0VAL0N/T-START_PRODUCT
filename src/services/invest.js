@@ -17,7 +17,14 @@ async function call(path, body = {}) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`INVEST_ERROR_${res.status}: ${data?.error || 'unknown'}`);
+  if (!res.ok) {
+    // Текст и код ошибки — с сервера: UI показывает человеческое сообщение
+    // (например, LOT_TOO_SMALL), а код нужен для точечной обработки.
+    const err = new Error(data?.message || data?.error || `INVEST_ERROR_${res.status}`);
+    err.code = data?.error || 'INVEST_ERROR';
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -32,9 +39,14 @@ export async function openSandboxAccount() {
  * Сделка по тикеру.
  * confirm=false → заявка только готовится (сохраняется на бэке как PENDING_CONFIRM).
  * confirm=true  → немедленная попытка исполнения (если не вышло — заявка QUEUED).
+ * qty — количество в ШТУКАХ (как в игровой экономике). Сервер сам делит его на лот
+ * бумаги: для lot = 10 две штуки — это меньше лота, брокерская заявка не создаётся.
  */
-export async function tradeByTicker(accountId, { ticker, lots = 1, direction = 'BUY', confirm = true }) {
-  return call('/invest/order', { accountId, ticker, lots, direction, confirm });
+export async function tradeByTicker(accountId, { ticker, lots = 1, qty = null, direction = 'BUY', confirm = true }) {
+  return call('/invest/order', {
+    accountId, ticker, lots, direction, confirm,
+    ...(qty != null ? { qty } : {}),
+  });
 }
 
 /**

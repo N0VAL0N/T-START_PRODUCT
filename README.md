@@ -29,6 +29,17 @@
 - **Экономика.** Награда за задание одноразовая и серверная (`QUEST_REWARD = 1000`,
   `409 QUEST_ALREADY_CLAIMED` на повтор); сделки идемпотентны по `clientOrderId` (таблица `trades`).
 
+## Что нового (30 ноября 2026)
+
+- **Штуки → лоты на сервере.** Игровая экономика считает бумаги штуками, брокер — лотами.
+  `/api/invest/order` принимает `qty` в штуках и сам делит на `lot` из справочника MOEX:
+  для GAZP (`lot = 10`) покупка 2 шт. больше не превращается в 20 бумаг у брокера.
+  Меньше одного лота → `409 LOT_TOO_SMALL`, заявка не создаётся. `lots` остался для
+  AI-чата и старых клиентов.
+- **`/api/invest/payin` под лимитером.** Единственная денежная ручка без защиты теперь
+  считает попытки тем же `moneyLimiter` (30 операций/мин, ключ — владелец счёта),
+  что сделки и пополнения.
+
 ---
 
 ## server/ — бэкенд (Node, без фреймворка)
@@ -46,12 +57,12 @@
 | `ratelimit.mjs` | Лимитеры по ключу (IP/пользователь): AI-чат и денежные ручки. |
 | `ai.mjs` | DeepSeek: системный промпт (без ИИР — «купи/продай» запрещены), запрос к модели, `splitTradeMarkers()` — вырезает `[[TRADE:...]]` из текста в массив `metadata` и готовит серверную заявку. |
 | `invest.mjs` | Запросы к T-Invest API: котировки, список акций, открытие счёта песочницы, портфель, свечи. |
-| `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `QUEUED` → исполнение. Заявка принадлежит владельцу (`ownerKey`), чужие id отклоняются. Пока в памяти процесса (MVP). |
+| `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `QUEUED` → исполнение. `sharesToLots()` пересчитывает штуки в лоты по `lot` из справочника MOEX (меньше лота → `409 LOT_TOO_SMALL`), поэтому брокеру не уйдёт в `lot` раз больше бумаг. Заявка принадлежит владельцу (`ownerKey`), чужие id отклоняются. Пока в памяти процесса (MVP). |
 | `validators.mjs` | Валидация входных данных (тикеры, лоты, направления). |
 | `deposit.mjs` | Пополнение песочницы без БД (локальная разработка): дневной лимит в памяти. С аккаунтами лимит считается по таблице `deposits`. |
 | `static.mjs` | Раздача фронтенда (SPA fallback на `index.html`). |
 | `utils.mjs` | Вспомогательные функции (чтение JSON-тела с лимитом размера, `httpsJson`, ответы). |
-| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio` — экономика без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db` — интеграционный (по умолчанию skip, см. «Тесты»). |
+| `tests/` | `node --test` тесты (`npm test`): `state`, `trade`, `portfolio`, `orders` (штуки→лоты) — экономика без БД и сети; `repo` — гигиена репозитория (BOM в `package.json`/`vercel.json` ломал сборку); `api.db` — интеграционный (по умолчанию skip, см. «Тесты»). |
 
 ### Экономика: что считается только на сервере
 
@@ -67,6 +78,8 @@
 | `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty, side?, clientOrderId? }` → цена из котировки MOEX, проверка баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `409 NO_PRICE`/`PORTFOLIO_FULL`. Повтор с тем же `clientOrderId` не исполняется второй раз (`replayed: true`, исходная цена/кол-во) — журнал в таблице `trades` |
 | `POST /api/deposit` | виртуальные рубли в рамках дневного лимита; лимит считается по таблице `deposits`. `reason: 'quest'` — награда за задание: сумма фиксирована сервером (`QUEST_REWARD = 1000`), клейм одноразовый (`409 QUEST_ALREADY_CLAIMED`) |
 | `GET /api/deposit/limit` | `{ limit, used, remaining, byDb, questClaimed, questReward }` |
+| `POST /api/invest/payin` | пополнение брокерского счёта песочницы: только свой `accountId`, под денежным лимитером (ключ — владелец счёта) |
+| `POST /api/invest/order` | брокерская заявка: `{ accountId, ticker, qty? \| lots?, direction?, confirm? }`. `qty` — **штуки** (как в игре), сервер делит их на `lot` MOEX; меньше лота → `409 LOT_TOO_SMALL` без создания заявки. `lots` — для AI-чата и старых клиентов. `confirm: false` только готовит заявку (`PENDING_CONFIRM`) |
 
 Модель портфеля: **одна строка на тикер** `{ ticker, name, price = средняя цена покупки, qty }`.
 Старые записи без `qty` считаются одной штукой — и на сервере (`state.mjs`), и на клиенте
@@ -136,7 +149,7 @@
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
 | `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
 | `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval }`) и бренда бумаги. Кэш котировок живёт в сторе, а не в модуле. |
-| `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте), `fetchQuotes` (`/api/quotes`), `fetchShares`, `fetchDepositLimit`, `requestDeposit`. |
+| `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `tradeByTicker` (заявка на реальном счёте; `qty` — штуки, `lots` — лоты), `fetchQuotes` (`/api/quotes`), `fetchShares`, `fetchDepositLimit`, `requestDeposit`. Ошибки несут `code`/`message` с сервера (например, `LOT_TOO_SMALL`). |
 | `utils/portfolio.js` | Единственное место, где считается «сколько у меня бумаг»: `holdingQty`, `aggregateHoldings` (сливает дубли, средняя цена), `portfolioInvested`. Старые строки без `qty` = 1 шт. |
 | `utils/format.js` | Форматтеры: `fmtPrice`, `fmtChange(1)`, `formatCardNumber`, `formatExpiry`, `luhnValid`. |
 | `utils/readiness.js` | `computeReadiness` — готовность к реальному профилю (по достижениям/главам). |
@@ -163,7 +176,7 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 
 ## Тесты
 ```bash
-npm test        # node --test: 34 теста экономики без БД и сети (+1 интеграционный, по умолчанию skip)
+npm test        # node --test: 43 теста экономики без БД и сети (+1 интеграционный, по умолчанию skip)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```
@@ -180,12 +193,13 @@ $env:RUN_DB_TESTS='1'; npm test             # PowerShell
 ```
 
 Нужны `DATABASE_URL` и `JWT_SECRET` (из `.env` или окружения). С `RUN_DB_TESTS=1` —
-**35/35 зелёные** (проверено 29.11.2026).
+**44/44 зелёные** (проверено 30.11.2026).
 
 `server/tests/*.test.mjs` проверяют то, где ошибка стоит денег: баланс, средняя цена
 покупки, `investedTotal`/`realizedPnl`, продажа больше остатка, лимит строк портфеля,
-`403 FORBIDDEN_FIELD` для экономических полей и совпадение подсчёта количества
-на клиенте и сервере.
+`403 FORBIDDEN_FIELD` для экономических полей, пересчёт штук в лоты для брокерской
+заявки (`orders.test.mjs`: `lot = 10` → 9 шт. дают `LOT_TOO_SMALL`) и совпадение
+подсчёта количества на клиенте и сервере.
 
 План работ и известные дефекты — [`docs/plan-next.md`](docs/plan-next.md).
 

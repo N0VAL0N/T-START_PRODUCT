@@ -142,11 +142,15 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
     let note = '';
     if (userData.sandboxAccountId) {
       try {
-        const r = await tradeByTicker(userData.sandboxAccountId, { ticker: stock.ticker, lots: count, direction: 'BUY', confirm: true });
+        // count — штуки: сервер сам пересчитает их в лоты по справочнику MOEX
+        // (для бумаги с lot = 10 две штуки — меньше лота, заявка не создаётся).
+        const r = await tradeByTicker(userData.sandboxAccountId, { ticker: stock.ticker, qty: count, direction: 'BUY', confirm: true });
         note = r.executed ? ' Заявка исполнена в песочнице T-Invest.' : ' Заявка сохранена и уйдёт, когда появится возможность.';
       } catch (e) {
         console.warn('sandbox order failed:', e.message);
-        note = ' (песочница T-Invest недоступна, прогресс сохранён в T-Start).';
+        note = e.code === 'LOT_TOO_SMALL'
+          ? ` В брокерскую песочницу заявка не ушла (${e.message})`
+          : ' (песочница T-Invest недоступна, прогресс сохранён в T-Start).';
       }
     }
     const unit = Number(res?.price) || Number(stock.price) || 0;
