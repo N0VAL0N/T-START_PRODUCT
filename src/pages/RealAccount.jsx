@@ -7,13 +7,14 @@ import {
   getRealPortfolio,
   getRealOperations,
 } from '../api/realAccount';
+import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccountBadge from '../components/real/RealAccountBadge';
 import RealAccountNotice from '../components/real/RealAccountNotice';
 import RealAccountSummary from '../components/real/RealAccountSummary';
 import RealPositionsList from '../components/real/RealPositionsList';
 import RealOperationsList from '../components/real/RealOperationsList';
 
-// Отдельная страница реального счёта. Она не читает и не меняет userData,
+// Вариант экрана «Портфель» для реального счёта. Он не читает и не меняет userData,
 // не вызывает /api/trade и не пересекается с песочницей.
 export default function RealAccount() {
   const navigate = useNavigate();
@@ -96,31 +97,36 @@ export default function RealAccount() {
 
   return (
     <div className="page-container page-container--wide">
-      <header className="mb-6 flex items-center gap-4">
-        <button
-          onClick={() => navigate(-1)}
-          className="rounded-full p-2 text-gray-900 transition-colors hover:bg-gray-200 dark:text-white dark:hover:bg-gray-800"
-          aria-label="Назад"
-        >
-          <ArrowLeft size={24} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white md:text-3xl">Реальный счёт</h1>
-            <RealAccountBadge />
+      <header className="mb-6">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => navigate(-1)}
+            className="rounded-full p-2 text-gray-900 transition-colors hover:bg-gray-200 dark:text-white dark:hover:bg-gray-800"
+            aria-label="Назад"
+          >
+            <ArrowLeft size={24} />
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-white md:text-3xl">Портфель</h1>
+              <RealAccountBadge />
+            </div>
+            <p className="mt-1 text-sm text-gray-500">
+              Реальный счёт T-Invest. Только просмотр, без возможности совершать сделки.
+            </p>
           </div>
-          <p className="mt-1 text-sm text-gray-500">
-            Данные брокера T-Invest. Только просмотр, без возможности совершать сделки.
-          </p>
+          <button
+            onClick={() => load(accountId)}
+            disabled={loading}
+            className="rounded-xl border border-gray-200 p-2.5 text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+            aria-label="Обновить"
+          >
+            <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
+          </button>
         </div>
-        <button
-          onClick={() => load(accountId)}
-          disabled={loading}
-          className="rounded-xl border border-gray-200 p-2.5 text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
-          aria-label="Обновить"
-        >
-          <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
-        </button>
+        <div className="mt-4">
+          <PortfolioModeSwitch active="real" />
+        </div>
       </header>
 
       {error && !accessError && status && accounts.length > 0 ? (

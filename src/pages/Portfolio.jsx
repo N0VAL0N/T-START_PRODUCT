@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, TrendingUp, TrendingDown, Plus, Loader2, Briefcase } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import RiskPill from '../components/ui/RiskPill';
+import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import { useQuotes } from '../hooks/useQuotes';
 import { aggregateHoldings } from '../utils/portfolio';
 
@@ -39,12 +40,17 @@ export default function Portfolio({ userData }) {
 
   return (
     <div className="page-container page-container--wide">
-      <header className="flex items-center gap-4 mb-6">
-        <button onClick={() => navigate(-1)} className="p-2 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-full transition-colors text-gray-900 dark:text-white">
-          <ArrowLeft size={24} />
-        </button>
-        <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Портфель</h1>
-        {loading && <Loader2 size={16} className="animate-spin text-yellow-500" />}
+      <header className="mb-6">
+        <div className="flex items-center gap-4">
+          <button onClick={() => navigate(-1)} className="p-2 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-full transition-colors text-gray-900 dark:text-white">
+            <ArrowLeft size={24} />
+          </button>
+          <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Портфель</h1>
+          {loading && <Loader2 size={16} className="animate-spin text-yellow-500" />}
+        </div>
+        <div className="mt-4">
+          <PortfolioModeSwitch active="virtual" />
+        </div>
       </header>
 
       {/* Сводка */}

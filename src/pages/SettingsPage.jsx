@@ -96,7 +96,7 @@ export default function SettingsPage({ userData }) {
               <div>
                 <p className="font-medium text-sm">Реальный счёт (MCP)</p>
                 <p className="text-xs text-gray-500">
-                  Доступ по коду из серверного окружения. Реальные заявки пока не подключены.
+                  Доступ по коду из серверного окружения. Только просмотр: реальные заявки не подключены.
                 </p>
               </div>
             </div>
@@ -157,7 +157,7 @@ export default function SettingsPage({ userData }) {
                 <ShieldCheck size={16} className="inline mr-1" />
                 Доступ подтверждён на 15 минут.
                 {mcpStatus.transportReady
-                  ? ' Реальный счёт открывается на странице «Реальный счёт» — только просмотр. Торговые вызовы через MCP не реализованы.'
+                  ? ' Реальный счёт открывается в режиме «Реальный» на экране портфеля — только просмотр. Торговые вызовы через MCP не реализованы.'
                   : ' Транспорт MCP ещё не подключён на сервере.'}
               </div>
             ) : (
@@ -187,14 +187,23 @@ export default function SettingsPage({ userData }) {
             )}
 
             {mcpStatus?.unlocked && (
-              <button
-                type="button"
-                onClick={lockMcpAccess}
-                disabled={mcpBusy}
-                className="w-full py-2.5 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-800 dark:text-gray-200 font-bold text-xs hover:opacity-90 disabled:opacity-50"
-              >
-                Закрыть доступ
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => { setMcpOpen(false); navigate('/real-account'); }}
+                  className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors flex items-center justify-center gap-1.5"
+                >
+                  Открыть реальный счёт <ChevronRight size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={lockMcpAccess}
+                  disabled={mcpBusy}
+                  className="w-full py-2.5 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-800 dark:text-gray-200 font-bold text-xs hover:opacity-90 disabled:opacity-50"
+                >
+                  Закрыть доступ
+                </button>
+              </>
             )}
 
             {mcpMessage && <p className="text-xs text-green-600 dark:text-green-400">{mcpMessage}</p>}

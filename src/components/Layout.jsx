@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom';
 
-import { Home, BarChart2, User, Settings, Sun, Moon, BookOpen, Shirt, Trophy, Briefcase, Landmark } from 'lucide-react';
+import { Home, BarChart2, User, Settings, Sun, Moon, BookOpen, Shirt, Trophy, Briefcase } from 'lucide-react';
 import MarketStatusBanner from './MarketStatusBanner';
 
 export default function Layout({ children, isDark, setIsDark }) {
@@ -10,7 +10,6 @@ export default function Layout({ children, isDark, setIsDark }) {
     { path: '/story', label: 'Путешествие', icon: BookOpen },
     { path: '/market', label: 'Рынок', icon: BarChart2 },
     { path: '/portfolio', label: 'Портфель', icon: Briefcase },
-    { path: '/real-account', label: 'Реальный счёт', icon: Landmark },
     { path: '/tournament', label: 'Турнир', icon: Trophy },
     { path: '/wardrobe', label: 'Гардероб', icon: Shirt },
     { path: '/profile', label: 'Профиль', icon: User },
@@ -23,7 +22,6 @@ export default function Layout({ children, isDark, setIsDark }) {
     { path: '/story', label: 'История', icon: BookOpen },
     { path: '/market', label: 'Рынок', icon: BarChart2 },
     { path: '/portfolio', label: 'Портфель', icon: Briefcase },
-    { path: '/real-account', label: 'Счёт', icon: Landmark },
     { path: '/tournament', label: 'Турнир', icon: Trophy },
     { path: '/profile', label: 'Профиль', icon: User },
   ];
