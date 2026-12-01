@@ -15,6 +15,7 @@ import { initDb, isDbAvailable } from './db.mjs';
 import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
 import { createMcpAccess } from './mcp.mjs';
+import { createRealAccount } from './realAccount.mjs';
 import { apiError, toHttpError } from './errors.mjs';
 import { createLimiter, createDbLimiter, clientIp } from './ratelimit.mjs';
 
@@ -54,6 +55,9 @@ const mcp = createMcpAccess({
   getCurrentUser: (req) => accounts.currentUser(req),
   secure: IS_SECURE,
 });
+// Реальный счёт — отдельный read-only контур, не связанный с песочницей и
+// игровым портфелем. Токен брокера читается только из config (Vercel ENV).
+const realAccount = createRealAccount({ config, httpsJson });
 if (!accounts.enabled) {
   console.log('[accounts] выключены (нет DATABASE_URL и/или JWT_SECRET) — фичи аккаунтов недоступны.');
 }
@@ -71,22 +75,27 @@ const chatLimiter = createLimiter({ windowMs: 60_000, max: 20 });
 const moneyLimiter = isDbAvailable()
   ? createDbLimiter({ windowMs: 60_000, max: 30, failClosed: true })
   : createLimiter({ windowMs: 60_000, max: 30 });
+// Реальный счёт: запросы к брокеру платные по квотам, поэтому 30/мин на
+// пользователя и fail-closed при недоступности общего счётчика в БД.
+const realLimiter = isDbAvailable()
+  ? createDbLimiter({ windowMs: 60_000, max: 30, failClosed: true })
+  : createLimiter({ windowMs: 60_000, max: 30 });
 
 /** true — запрос отклонён (ответ уже отправлен). */
-async function tooMany(res, limiter, key) {
+async function tooMany(res, limiter, key, extraHeaders = {}) {
   const r = await limiter.hit(key);
   if (r.ok) return false;
   if (r.unavailable) {
     send(res, 503, {
       error: 'RATE_LIMIT_UNAVAILABLE',
       message: 'Лимит операций временно недоступен. Повтори через минуту.',
-    }, { 'Retry-After': String(r.retryAfter || 60) });
+    }, { ...extraHeaders, 'Retry-After': String(r.retryAfter || 60) });
     return true;
   }
   send(res, 429, {
     error: 'RATE_LIMITED',
     message: `Слишком много запросов. Повтори через ${r.retryAfter} с.`,
-  }, { 'Retry-After': String(r.retryAfter) });
+  }, { ...extraHeaders, 'Retry-After': String(r.retryAfter) });
   return true;
 }
 
@@ -97,10 +106,41 @@ async function moneyLimitKey(req) {
   return `money:${key || `ip:${clientIp(req)}`}`;
 }
 
+/**
+ * Доступ к реальному счёту: тот же код из ENV, что и у /api/mcp, плюс
+ * необязательный allowlist логинов MCP_ALLOWED_USERS. Возвращает пользователя
+ * или null (ответ уже отправлен).
+ */
+async function requireRealAccess(req, res) {
+  const auth = await mcp.authorize(req);
+  if (!auth.ok) {
+    send(res, auth.status, {
+      error: auth.code,
+      message: auth.code === 'MCP_ACCESS_REQUIRED'
+        ? 'Сначала подтверди код доступа в настройках.'
+        : 'Реальный счёт недоступен.',
+    }, NO_STORE);
+    return null;
+  }
+  if (!realAccount.isUserAllowed(auth.user)) {
+    send(res, 403, {
+      error: 'REAL_ACCOUNT_NOT_ALLOWED',
+      message: 'Этот логин не входит в пилот реального счёта.',
+    }, NO_STORE);
+    return null;
+  }
+  const userKey = auth.user?.id || auth.user?.username || clientIp(req);
+  if (await tooMany(res, realLimiter, `real:${userKey}`, NO_STORE)) return null;
+  return auth.user;
+}
+
 function send(res, status, obj, extraHeaders = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...extraHeaders });
   res.end(JSON.stringify(obj));
 }
+
+// Данные реального счёта не должны оседать в кэше браузера после выхода.
+const NO_STORE = { 'Cache-Control': 'no-store' };
 
 // Ограничение размера тела: без него один запрос мог прислать сотни МБ JSON
 // и съесть память процесса (state/analytics принимают массивы).
@@ -167,7 +207,9 @@ async function getUserKey(req) {
 async function handler(req, res) {
   const url = new URL(req.url, `http://localhost:${config.PORT}`);
   const path = url.pathname;
-  if (req.method === 'OPTIONS') return send(res, 204, {});
+  if (req.method === 'OPTIONS') {
+    return send(res, 204, {}, path.startsWith('/api/real/') ? NO_STORE : {});
+  }
 
   try {
     if (path === '/api/health') {
@@ -178,6 +220,9 @@ async function handler(req, res) {
         accounts: accounts.enabled,
         mcp: mcp.enabled,
         mcpTransport: mcp.transportReady,
+        // Реальный read-only контур (новый, не влияет на старые поля).
+        real: realAccount.enabled,
+        realReadOnly: realAccount.readOnly,
         // Старое поле оставлено для совместимости со старыми клиентами.
         realEnabled: mcp.enabled,
       });
@@ -214,7 +259,55 @@ async function handler(req, res) {
     }
     if (path === '/api/mcp/lock' && req.method === 'POST') {
       const r = mcp.lock();
-      return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
+      return send(res, r.status, r.body, r.cookies ? { 'Set-Cookie': r.cookies } : {});
+    }
+
+    // ---------- Реальный счёт: только чтение ----------
+    // Отдельный префикс, чтобы не менять существующие /api/mcp и /api/invest.
+    // Никаких POST/ордеров здесь нет: только счета, портфель и операции.
+    if (path === '/api/real/status' && req.method === 'GET') {
+      // accessEnabled отдельно от enabled: транспорт может быть настроен,
+      // а код доступа (MCP_ACCESS_CODE/JWT_SECRET) — ещё нет.
+      return send(res, 200, {
+        ...realAccount.status(),
+        accessEnabled: mcp.enabled && accounts.enabled,
+        accountsEnabled: accounts.enabled,
+      }, NO_STORE);
+    }
+    if (path === '/api/real/accounts' && req.method === 'GET') {
+      const user = await requireRealAccess(req, res);
+      if (!user) return;
+      const accounts = await realAccount.listAccounts();
+      return send(res, 200, { accounts, readOnly: true }, NO_STORE);
+    }
+    if (path === '/api/real/portfolio' && req.method === 'GET') {
+      const user = await requireRealAccess(req, res);
+      if (!user) return;
+      const accountId = url.searchParams.get('accountId');
+      const portfolio = await realAccount.getPortfolio(accountId);
+      return send(res, 200, portfolio, NO_STORE);
+    }
+    if (path === '/api/real/operations' && req.method === 'GET') {
+      const user = await requireRealAccess(req, res);
+      if (!user) return;
+      const accountId = url.searchParams.get('accountId');
+      const operations = await realAccount.getOperations(accountId, {
+        from: url.searchParams.get('from'),
+        to: url.searchParams.get('to'),
+      });
+      return send(res, 200, operations, NO_STORE);
+    }
+    if (path.startsWith('/api/real/') && req.method !== 'GET') {
+      return send(res, 405, {
+        error: 'METHOD_NOT_ALLOWED',
+        message: 'Реальный счёт доступен только для чтения.',
+      }, NO_STORE);
+    }
+    if (path.startsWith('/api/real/')) {
+      return send(res, 404, {
+        error: 'NOT_FOUND',
+        message: 'Неизвестный метод реального счёта.',
+      }, NO_STORE);
     }
 
     // ---------- Аккаунты ----------
@@ -597,11 +690,13 @@ async function handler(req, res) {
     }
     if (!path.startsWith('/api/') && serveStatic(path, res)) return;
 
-    return send(res, 404, { error: 'NOT_FOUND', path });
+    // Даже неизвестный /api/real/* не должен кэшироваться: префикс целиком
+    // относится к данным брокера.
+    return send(res, 404, { error: 'NOT_FOUND', path }, path.startsWith('/api/real/') ? NO_STORE : {});
   } catch (e) {
     const { status, body } = toHttpError(e, { isDev: IS_DEV });
     console.error('[api error]', path, e?.code || e?.message);
-    return send(res, status, body);
+    return send(res, status, body, path.startsWith('/api/real/') ? NO_STORE : {});
   }
 
 }

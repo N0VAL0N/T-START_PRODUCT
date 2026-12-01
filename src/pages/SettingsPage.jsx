@@ -148,7 +148,7 @@ export default function SettingsPage({ userData }) {
             {mcpStatus?.enabled === false && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs">
                 <Lock size={15} className="inline mr-1" />
-                Доступ выключен: на сервере не задан <code className="font-mono">MCP_ACCESS_CODE</code>.
+                Доступ выключен: на сервере не заданы <code className="font-mono">MCP_ACCESS_CODE</code> и/или <code className="font-mono">JWT_SECRET</code>.
               </div>
             )}
 
@@ -157,7 +157,7 @@ export default function SettingsPage({ userData }) {
                 <ShieldCheck size={16} className="inline mr-1" />
                 Доступ подтверждён на 15 минут.
                 {mcpStatus.transportReady
-                  ? ' Транспорт MCP настроен, но реальные вызовы ещё не реализованы.'
+                  ? ' Реальный счёт открывается на странице «Реальный счёт» — только просмотр. Торговые вызовы через MCP не реализованы.'
                   : ' Транспорт MCP ещё не подключён на сервере.'}
               </div>
             ) : (
@@ -200,7 +200,7 @@ export default function SettingsPage({ userData }) {
             {mcpMessage && <p className="text-xs text-green-600 dark:text-green-400">{mcpMessage}</p>}
             {mcpError && <p className="text-xs text-red-500">{mcpError}</p>}
             <p className="text-[11px] text-gray-400">
-              Реальные заявки не отправляются: контур подготовлен, но не включён.
+              Реальные заявки не отправляются: контур работает только на чтение.
             </p>
           </div>
         </SettingsModal>

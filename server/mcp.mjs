@@ -20,14 +20,16 @@ function sameCode(provided, expected) {
 function buildCookie(token, { secure = true, maxAge = ACCESS_TTL_SEC } = {}) {
   const parts = [
     `${COOKIE_NAME}=${encodeURIComponent(token)}`,
-    'HttpOnly', 'SameSite=Strict', 'Path=/api/mcp', `Max-Age=${maxAge}`,
+    // Path=/api, а не /api/mcp: тот же доступ нужен новому read-only контуру
+    // /api/real/*. Cookie остаётся HttpOnly и SameSite=Strict.
+    'HttpOnly', 'SameSite=Strict', 'Path=/api', `Max-Age=${maxAge}`,
   ];
   if (secure) parts.push('Secure');
   return parts.join('; ');
 }
 
-function clearCookie({ secure = true } = {}) {
-  const parts = [`${COOKIE_NAME}=`, 'HttpOnly', 'SameSite=Strict', 'Path=/api/mcp', 'Max-Age=0'];
+function clearCookie({ secure = true, path = '/api' } = {}) {
+  const parts = [`${COOKIE_NAME}=`, 'HttpOnly', 'SameSite=Strict', `Path=${path}`, 'Max-Age=0'];
   if (secure) parts.push('Secure');
   return parts.join('; ');
 }
@@ -115,6 +117,12 @@ export function createMcpAccess({ config, getCurrentUser, secure = config.MCP_CO
       status: 200,
       body: { ok: true, unlocked: false },
       cookie: clearCookie({ secure }),
+      // Старые cookie с Path=/api/mcp (до перехода на общий /api) тоже гасим,
+      // иначе после «Выйти» они продолжали бы уходить в /api/mcp до истечения.
+      cookies: [
+        clearCookie({ secure, path: '/api' }),
+        clearCookie({ secure, path: '/api/mcp' }),
+      ],
     };
   }
 

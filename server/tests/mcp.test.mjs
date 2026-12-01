@@ -29,7 +29,17 @@ test('MCP: неверный код отклоняется, верный выда
   assert.equal(ok.body.ok, true);
   assert.match(ok.cookie, /tstart_mcp=/);
   assert.match(ok.cookie, /HttpOnly/);
-  assert.match(ok.cookie, /Path=\/api\/mcp/);
+  // Общий /api: cookie должна уходить и в новый read-only контур /api/real/*.
+  assert.match(ok.cookie, /Path=\/api(;|$)/);
+});
+
+test('MCP: lock гасит cookie и на /api, и на старом /api/mcp', () => {
+  const mcp = makeMcp();
+  const r = mcp.lock();
+  assert.equal(r.status, 200);
+  assert.equal(r.cookies.length, 2);
+  assert.match(r.cookies[0], /Path=\/api(;|$)/);
+  assert.match(r.cookies[1], /Path=\/api\/mcp(;|$)/);
 });
 
 test('MCP: authorize принимает только выданную cookie', async () => {

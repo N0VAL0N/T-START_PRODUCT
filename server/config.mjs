@@ -45,10 +45,18 @@ export function createConfig(root) {
     // Доступ к реальному контуру MCP: код задаётся только в ENV (Vercel),
     // в клиентский бандл не попадает. Пусто — доступ выключен.
     MCP_ACCESS_CODE: ENV.MCP_ACCESS_CODE || null,
-    // Транспорт MCP ещё не реализован. Поля оставлены, чтобы UI честно показывал
-    // готовность контура, а не включал его на клиенте.
-    MCP_URL: ENV.MCP_URL || null,
-    MCP_TOKEN: ENV.MCP_TOKEN || null,
+    // Реальный контур (только чтение). Токен брокера живёт ТОЛЬКО здесь и
+    // уходит исключительно на серверный upstream, никогда — в браузер.
+    // MCP_URL — база T-Invest REST (prod), MCP_TOKEN — read-only токен.
+    MCP_URL: ENV.MCP_URL || ENV.TINVEST_REAL_URL || null,
+    MCP_TOKEN: ENV.MCP_TOKEN || ENV.TINVEST_REAL_TOKEN || null,
+    MCP_APP_NAME: ENV.MCP_APP_NAME || ENV.TINVEST_APP_NAME || 'T-Start',
+    // Если задан — пилот видит только этот счёт; пусто — все счета токена.
+    MCP_ACCOUNT_ID: ENV.MCP_ACCOUNT_ID || ENV.TINVEST_REAL_ACCOUNT_ID || null,
+    // Дополнительный allowlist логинов: MCP_ALLOWED_USERS=alice,bob.
+    MCP_ALLOWED_USERS: ENV.MCP_ALLOWED_USERS || null,
+    // Аварийный выключатель: MCP_READ_ONLY=0/false/off/no отключает контур целиком.
+    MCP_READ_ONLY: !['0', 'false', 'off', 'no'].includes(String(ENV.MCP_READ_ONLY ?? '1').trim().toLowerCase()),
     // Для локальной разработки на http можно отключить Secure у cookie доступа.
     MCP_COOKIE_SECURE: ENV.TSTART_MCP_COOKIE_SECURE !== '0',
     // Старое имя оставлено для обратной совместимости health/старых сборок.

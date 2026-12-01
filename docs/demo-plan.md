@@ -29,7 +29,7 @@
 
 1. Проверить интеграции и сборку:
    - `npm ci`
-   - `npm test` — 70 pass, 3 skip
+   - `npm test` — 85 pass, 3 skip
    - `npm run lint` — без ошибок
    - `npm run build` — успешно
    - `npm run test:integrations` — опционально; скрипт создаёт тестовый sandbox-счёт,
