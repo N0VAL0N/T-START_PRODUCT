@@ -13,7 +13,7 @@
 - **Сервер (`server/*`)** — разбит по ответственности; точка входа тонкая.
 - Ключи API (DeepSeek, T-Invest) **только на сервере**; фронт токенов не видит.
 
-Текущее состояние продукта — [`docs/product-status.md`](docs/product-status.md),
+Текущее описание продукта и статус — [`docs/product-status.md`](docs/product-status.md),
 план работ — [`docs/plan-next.md`](docs/plan-next.md).
 
 ## Что нового (29 ноября 2026)
