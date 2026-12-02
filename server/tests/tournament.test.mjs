@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   MAX_TOURNAMENT_FRIENDS,
   normalizeFriendNames,
+  normalizeUserQuery,
   stockSnapshot,
   buildLeaderboard,
 } from '../tournament.mjs';
@@ -17,6 +18,13 @@ test('normalizeFriendNames: строки/объекты, регистр и ли�
   const many = Array.from({ length: MAX_TOURNAMENT_FRIENDS + 5 }, (_, i) => `user${i}`);
   assert.equal(normalizeFriendNames(many).length, MAX_TOURNAMENT_FRIENDS);
   assert.deepEqual(normalizeFriendNames(null), []);
+});
+
+test('normalizeUserQuery: trim, пустой запрос и лимит длины', () => {
+  assert.equal(normalizeUserQuery('  Alice  '), 'Alice');
+  assert.equal(normalizeUserQuery(null), '');
+  assert.equal(normalizeUserQuery(undefined), '');
+  assert.equal(normalizeUserQuery('x'.repeat(60)).length, 40);
 });
 
 test('stockSnapshot: дубли тикеров, стоимость и взвешенная доходность', () => {

@@ -93,6 +93,9 @@ const realLimiter = isDbAvailable()
 const socialLimiter = isDbAvailable()
   ? createDbLimiter({ windowMs: 60_000, max: 30 })
   : createLimiter({ windowMs: 60_000, max: 30 });
+// Поиск по пользователям — дешёвое чтение таблицы users, но живой ввод шлёт
+// запросы чаще, чем лидерборд. 60/мин на инстанс достаточно и не мешает фильтру.
+const userSearchLimiter = createLimiter({ windowMs: 60_000, max: 60 });
 
 /** true — запрос отклонён (ответ уже отправлен). */
 async function tooMany(res, limiter, key, extraHeaders = {}) {
@@ -367,6 +370,12 @@ async function handler(req, res) {
       const key = await getUserKey(req);
       if (await tooMany(res, socialLimiter, `social:${key || clientIp(req)}`)) return;
       const r = await tournament.leaderboard(req);
+      return send(res, r.status, r.body, NO_STORE);
+    }
+    if (path === '/api/tournament/users' && req.method === 'GET') {
+      const key = await getUserKey(req);
+      if (await tooMany(res, userSearchLimiter, `search:${key || clientIp(req)}`)) return;
+      const r = await tournament.listUsers(req, url.searchParams.get('q'));
       return send(res, r.status, r.body, NO_STORE);
     }
     if (path === '/api/tournament/friends' && req.method === 'POST') {

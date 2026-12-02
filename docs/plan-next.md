@@ -4,10 +4,18 @@
 как устроено — в [`README.md`](../README.md), [`product-status.md`](product-status.md)
 и истории коммитов (`git log`).
 
-Состояние на 02.12.2026: `npm test` — **89 pass / 3 skip** (92 всего), с
-`RUN_DB_TESTS=1` — **92/92**; `npm run lint` и `npm run build` — чисто.
+Состояние на 02.12.2026: `npm test` — **90 pass / 3 skip** (93 всего), с
+`RUN_DB_TESTS=1` — **93/93**; `npm run lint` и `npm run build` — чисто.
 Реальный read-only контур проверен живым токеном; осталась приёмка UI/Vercel
 и боевой торговый транспорт.
+
+**Формат показа (02.12.2026):** показываем приложение с hosted-стенда; жюри
+получает ссылку, репозиторий и `.env` с доступами отдельно. Vercel может
+открываться через VPN — это принято. Electron/portable `.exe` не делаем:
+текущей архитектуре нужны Postgres, серверные секреты и общий турнир, а
+зашивать `.env` в установщик нельзя. Если VPN станет блокером, в репозитории
+уже есть `amvera.yml`: тот же Node-сервер отдаёт API и `dist/`, поэтому стенд
+можно поднять на Amvera без переписывания приложения.
 
 **Сделано 02.12.2026:**
 
@@ -16,11 +24,12 @@
   read-only `Market` (включая «Мои активы»), `RealTournament`;
 - в реальном режиме нет кнопок покупки/продажи/пополнения; чат и `tradeAction`
   блокируют заявки, `/buy` и `/sell` показывают read-only заглушку;
-- `GET /api/tournament` и `POST/DELETE /api/tournament/friends`: друзья по
-  логинам зарегистрированных пользователей, лидерборд по виртуальным портфелям
-  и живым котировкам; локальный fallback без БД;
-- тесты турнира (`stockSnapshot`, `buildLeaderboard`, `normalizeFriendNames`) —
-  всего 92 теста, с Postgres 92/92.
+- `GET /api/tournament`, `GET /api/tournament/users` и
+  `POST/DELETE /api/tournament/friends`: поиск по логинам зарегистрированных
+  пользователей, список всех (до 50), лидерборд по виртуальным портфелям и живым
+  котировкам; локальный fallback без БД;
+- тесты турнира (`stockSnapshot`, `buildLeaderboard`, `normalizeFriendNames`,
+  `normalizeUserQuery`) — всего 93 теста, с Postgres 93/93.
 
 **P1 закрыт 30.11.2026:** повторный UI-смоук (11–17) пройден, заявки брокера — в
 таблице `orders` (атомарный захват, `retryQueued` читает `QUEUED` из Postgres),
@@ -77,6 +86,6 @@
 
 ## 3. Приёмка любого блока
 
-`npm test` (89 pass + 3 `skip`), `RUN_DB_TESTS=1 npm test` (92/92),
+`npm test` (90 pass + 3 `skip`), `RUN_DB_TESTS=1 npm test` (93/93),
 `npm run lint`, `npm run build` — всё зелёное; README, `product-status.md` и
 этот файл обновлены; коммит запушен в `main`.

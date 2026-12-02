@@ -7,9 +7,17 @@ import { apiError } from './errors.mjs';
 import { normalizeEconomy, roundMoney } from './state.mjs';
 
 export const MAX_TOURNAMENT_FRIENDS = 20;
+// Поиск пользователей не должен отдавать весь список бесконечно: сейчас людей
+// мало, но лимит нужен, чтобы ручка оставалась предсказуемой.
+export const MAX_TOURNAMENT_SEARCH_RESULTS = 50;
 // Как и /api/quotes: не больше 24 уникальных тикеров на один лидерборд,
 // иначе Vercel-функция может не уложиться в лимит времени.
 export const MAX_TOURNAMENT_TICKERS = 24;
+
+/** Нормализует поисковый запрос: trim + ограничение длины логина. */
+export function normalizeUserQuery(value) {
+  return String(value || '').trim().slice(0, 40);
+}
 
 /** Приводит friendInvites к уникальному списку логинов (регистр сохраняем). */
 export function normalizeFriendNames(list) {
@@ -185,6 +193,42 @@ export function createTournament({ accountsEnabled, getCurrentUser, invest }) {
     };
   }
 
+  async function listUsers(req, rawQuery) {
+    const user = await requireUser(req);
+    await ensureSchema();
+    const q = normalizeUserQuery(rawQuery);
+    const me = await readState(user.id);
+    const friendNames = new Set(
+      normalizeFriendNames(me.friendInvites).map((name) => name.toLowerCase()),
+    );
+
+    // position(...) вместо LIKE: логин может содержать % или _, и они не должны
+    // превращаться в wildcard. Сейчас отдаём всех (q = ''), позже достаточно
+    // передать поисковый запрос — API уже готов к фильтрации.
+    const res = await query(
+      `SELECT username, COUNT(*) OVER()::int AS total
+         FROM users
+        WHERE id <> $1::uuid
+          AND ($2 = '' OR position(lower($2) in lower(username)) > 0)
+        ORDER BY lower(username)
+        LIMIT $3`,
+      [user.id, q, MAX_TOURNAMENT_SEARCH_RESULTS],
+    );
+
+    return {
+      status: 200,
+      body: {
+        source: 'server',
+        query: q,
+        total: Number(res.rows[0]?.total || 0),
+        users: res.rows.map((row) => ({
+          username: row.username,
+          isFriend: friendNames.has(String(row.username).toLowerCase()),
+        })),
+      },
+    };
+  }
+
   async function addFriend(req, rawUsername) {
     const user = await requireUser(req);
     const username = String(rawUsername || '').trim().slice(0, 40);
@@ -223,5 +267,5 @@ export function createTournament({ accountsEnabled, getCurrentUser, invest }) {
     return leaderboard(req);
   }
 
-  return { leaderboard, addFriend, removeFriend };
+  return { leaderboard, listUsers, addFriend, removeFriend };
 }

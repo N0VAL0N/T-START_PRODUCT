@@ -18,6 +18,7 @@ const SERVER_DIR = fileURLToPath(new URL('..', import.meta.url));
 const cfg = createConfig(fileURLToPath(new URL('../..', import.meta.url)));
 const enabled = process.env.RUN_DB_TESTS === '1' && !!cfg.DATABASE_URL && !!cfg.JWT_SECRET;
 const username = `t${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`; // ≤ 24 символов (лимит логина)
+const otherUsername = `u${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const password = 'Smoke12345';
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -59,6 +60,7 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
   };
   const stateOf = (r) => r.json?.economy || r.json?.state || {};
   let registered = false;
+  let otherRegistered = false;
 
   try {
     // Сервер стартует лениво: ждём /api/health до 20 секунд.
@@ -82,6 +84,40 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     r = await call('/api/auth/register', { method: 'POST', body: { username, password } });
     assert.equal(r.status, 200, `register: ${r.status} ${JSON.stringify(r.json)}`);
     registered = true;
+
+    // Второй реальный пользователь — для списка/поиска в дружеском вызове.
+    // Регистрируем отдельным fetch, чтобы не перезаписать cookie основного теста.
+    const otherRegister = await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: otherUsername, password }),
+    });
+    assert.equal(otherRegister.status, 200, `register other: ${otherRegister.status}`);
+    otherRegistered = true;
+
+    r = await call('/api/tournament/users?q=');
+    assert.equal(r.status, 200, `users: ${r.status} ${JSON.stringify(r.json)}`);
+    assert.ok(r.json.users.every((u) => u.username !== username), 'себя в списке не показываем');
+    const otherInList = r.json.users.find((u) => u.username === otherUsername);
+    assert.ok(otherInList, 'все зарегистрированные пользователи видны без запроса');
+    assert.equal(otherInList.isFriend, false, 'новый пользователь ещё не в турнире');
+    assert.ok(r.json.total >= 1, 'total считает найденных пользователей');
+
+    r = await call(`/api/tournament/users?q=${encodeURIComponent(otherUsername.slice(0, 10))}`);
+    assert.equal(r.status, 200);
+    assert.ok(r.json.users.some((u) => u.username === otherUsername), 'поиск работает по части логина');
+
+    r = await call('/api/tournament/friends', { method: 'POST', body: { username: otherUsername } });
+    assert.equal(r.status, 200, `add friend: ${r.status} ${JSON.stringify(r.json)}`);
+    assert.ok(r.json.friends.includes(otherUsername), 'второй пользователь добавлен в турнир');
+
+    r = await call(`/api/tournament/users?q=${encodeURIComponent(otherUsername)}`);
+    assert.equal(r.status, 200);
+    assert.equal(
+      r.json.users.find((u) => u.username === otherUsername)?.isFriend,
+      true,
+      'поиск показывает, что пользователь уже в турнире',
+    );
 
     r = await call('/api/me');
     assert.equal(r.status, 200);
@@ -324,6 +360,10 @@ test('HTTP + БД: деньги, лимиты и запрет экономиче
     const client = new Client({ connectionString: cfg.DATABASE_URL });
     await client.connect();
     try {
+      if (otherRegistered) {
+        const { rowCount: otherRows } = await client.query('DELETE FROM users WHERE username = $1', [otherUsername]);
+        assert.equal(otherRows, 1, 'временный второй пользователь удалён');
+      }
       const { rowCount } = await client.query('DELETE FROM users WHERE username = $1', [username]);
       if (registered) {
         assert.equal(rowCount, 1, 'временный пользователь удалён (user_state/deposits — каскадом)');

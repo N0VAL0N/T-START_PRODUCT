@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Trophy, TrendingUp, TrendingDown, UserPlus, Copy, Check, Trash2, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Trophy, TrendingUp, TrendingDown, UserPlus, Copy, Check, Trash2, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useQuotes } from '../hooks/useQuotes';
 import { fmtChange1 } from '../utils/format';
 import { useUserStore } from '../store/userStore';
-import { getTournament, addTournamentFriend, removeTournamentFriend } from '../api/tournament';
+import { getTournament, getTournamentUsers, addTournamentFriend, removeTournamentFriend } from '../api/tournament';
 
 // Соревнование между друзьями. На сервере — реальные зарегистрированные
 // пользователи и их виртуальные портфели; без БД — локальный fallback.
@@ -32,6 +32,11 @@ export default function SandboxTournament({ userData, trackEvent }) {
   const [serverNote, setServerNote] = useState('');
   const [friendError, setFriendError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyName, setBusyName] = useState('');
+  const [userResults, setUserResults] = useState([]);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState('');
   const serverUser = useUserStore((s) => s.serverUser);
   const patchUserData = useUserStore((s) => s.patchUserData);
 
@@ -86,6 +91,47 @@ export default function SandboxTournament({ userData, trackEvent }) {
     loadServer();
   }, [loadServer]);
 
+  const serverFriendsKey = useMemo(
+    () => (serverData?.friends || []).join('|'),
+    [serverData?.friends],
+  );
+
+  // Поиск по реальным пользователям. Пока запрос пустой — сервер отдаёт всех
+  // зарегистрированных (до MAX_TOURNAMENT_SEARCH_RESULTS), дальше фильтруем по логину.
+  useEffect(() => {
+    if (!usingServer) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setUsersLoading(true);
+      setUsersError('');
+      try {
+        const data = await getTournamentUsers(input.trim());
+        if (cancelled) return;
+        setUserResults(Array.isArray(data.users) ? data.users : []);
+        setUsersTotal(Number(data.total) || 0);
+      } catch (e) {
+        if (cancelled) return;
+        setUserResults([]);
+        setUsersTotal(0);
+        setUsersError(e.status === 401
+          ? 'Сессия истекла — войди заново.'
+          : (e.message || 'Не удалось загрузить пользователей.'));
+      } finally {
+        if (!cancelled) setUsersLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [usingServer, input, serverFriendsKey]);
+
+  const exactUser = useMemo(() => {
+    const name = input.trim().toLowerCase();
+    if (!name) return null;
+    return userResults.find((u) => u.username.toLowerCase() === name) || null;
+  }, [input, userResults]);
+
   const myReturn = useMemo(() => {
     if (!stocks.length) return userData.profitability || 0;
     let weighted = 0;
@@ -126,12 +172,12 @@ export default function SandboxTournament({ userData, trackEvent }) {
     }
   }, [myPlace, leaderboard.length, setTournamentBestPlace, syncOutfits]);
 
-  const addFriend = async (e) => {
-    e.preventDefault();
-    const name = input.trim();
+  const addFriendByName = async (rawName) => {
+    const name = String(rawName || '').trim();
     if (name.length < 2 || busy) return;
     setFriendError('');
     setBusy(true);
+    setBusyName(name);
     try {
       if (usingServer) {
         const data = await addTournamentFriend(name);
@@ -142,7 +188,7 @@ export default function SandboxTournament({ userData, trackEvent }) {
           setInput('');
           return;
         }
-        patchUserData({ friendInvites: [...friends, { name, joinedAt: Date.now() }] });
+        patchUserData({ friendInvites: [...friends, { name }] });
       }
       trackEvent?.(`Приглашён друг: ${name}`);
       setInput('');
@@ -150,7 +196,20 @@ export default function SandboxTournament({ userData, trackEvent }) {
       setFriendError(err.message || 'Не удалось добавить друга.');
     } finally {
       setBusy(false);
+      setBusyName('');
     }
+  };
+
+  const addFriend = async (e) => {
+    e.preventDefault();
+    const name = input.trim();
+    if (name.length < 2 || busy) return;
+    if (usingServer) {
+      if (!exactUser || exactUser.isFriend) return;
+      await addFriendByName(exactUser.username);
+      return;
+    }
+    await addFriendByName(name);
   };
 
   const removeFriend = async (name) => {
@@ -186,9 +245,9 @@ export default function SandboxTournament({ userData, trackEvent }) {
 
 
   return (
-    <div className="page-container page-container--narrow">
+    <div className="page-container page-container--narrow min-w-0">
       <header className="mb-6 flex items-center gap-4">
-        <button onClick={() => navigate(-1)} className="rounded-full p-2 text-gray-900 transition-colors hover:bg-gray-200 dark:text-white dark:hover:bg-gray-800">
+        <button onClick={() => navigate(-1)} className="shrink-0 rounded-full p-2 text-gray-900 transition-colors hover:bg-gray-200 dark:text-white dark:hover:bg-gray-800">
           <ArrowLeft size={24} />
         </button>
         <div className="min-w-0 flex-1">
@@ -197,12 +256,12 @@ export default function SandboxTournament({ userData, trackEvent }) {
             {usingServer ? 'Серверный лидерборд по виртуальным портфелям' : 'Локальный режим без сервера'}
           </p>
         </div>
-        {serverLoading || loading ? <Loader2 size={16} className="animate-spin text-yellow-500" /> : null}
+        {serverLoading || loading ? <Loader2 size={16} className="shrink-0 animate-spin text-yellow-500" /> : null}
       </header>
 
-      <div className="mb-6 rounded-3xl bg-linear-to-br from-yellow-400 to-orange-500 p-6 text-center text-black">
-        <Trophy size={48} className="mx-auto mb-3 opacity-80" />
-        <h2 className="mb-1 text-xl font-bold">Пригласи друзей и соревнуйся</h2>
+      <div className="mb-6 rounded-3xl bg-linear-to-br from-yellow-400 to-orange-500 p-4 text-center text-black sm:p-6">
+        <Trophy size={44} className="mx-auto mb-3 opacity-80 sm:h-12 sm:w-12" />
+        <h2 className="mb-1 text-lg font-bold sm:text-xl">Пригласи друзей и соревнуйся</h2>
         <p className="text-sm font-medium opacity-90">
           {usingServer
             ? 'Добавь друга по логину T-Start — рейтинг считается по доходности ваших виртуальных портфелей.'
@@ -216,8 +275,8 @@ export default function SandboxTournament({ userData, trackEvent }) {
 
       {serverNote ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-          <span>{serverNote}</span>
-          <button type="button" onClick={loadServer} disabled={serverLoading} className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-white disabled:opacity-50">
+          <span className="min-w-0 break-words">{serverNote}</span>
+          <button type="button" onClick={loadServer} disabled={serverLoading} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-white disabled:opacity-50">
             <RefreshCw size={12} className={serverLoading ? 'animate-spin' : ''} /> Проверить сервер
           </button>
         </div>
@@ -227,11 +286,11 @@ export default function SandboxTournament({ userData, trackEvent }) {
         <p className="mb-2 flex items-center gap-1 text-xs font-bold text-gray-500">
           {usingServer ? 'Твой логин' : 'Твой инвайт-код'}
         </p>
-        <div className="flex items-center gap-2">
-          <code className="flex-1 truncate rounded-xl bg-gray-100 px-3 py-2 text-sm font-bold tracking-wider text-gray-900 dark:bg-gray-800 dark:text-white">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <code className="min-w-0 flex-1 truncate rounded-xl bg-gray-100 px-3 py-2 text-sm font-bold tracking-wider text-gray-900 dark:bg-gray-800 dark:text-white">
             {serverUser?.username || myCode}
           </code>
-          <button onClick={copyCode} className="flex items-center gap-1 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-bold text-black transition-colors hover:bg-yellow-500">
+          <button onClick={copyCode} className="flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-bold text-black transition-colors hover:bg-yellow-500 sm:w-auto">
             {copied ? <><Check size={16} /> Ок</> : <><Copy size={16} /> Копировать</>}
           </button>
         </div>
@@ -240,17 +299,80 @@ export default function SandboxTournament({ userData, trackEvent }) {
         ) : null}
       </div>
 
-      <form onSubmit={addFriend} className="mb-4 flex gap-2">
-        <input
-          value={input}
-          onChange={(e) => { setInput(e.target.value); setFriendError(''); }}
-          placeholder={usingServer ? 'Логин друга в T-Start' : 'Имя друга или инвайт-код'}
-          className="flex-1 rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-900 outline-none focus:border-yellow-400 dark:border-gray-800 dark:bg-[#1e1e1e] dark:text-white"
-        />
-        <button type="submit" disabled={input.trim().length < 2 || busy} className="flex items-center gap-1 rounded-xl bg-yellow-400 px-4 py-3 text-sm font-bold text-black transition-colors hover:bg-yellow-500 disabled:opacity-50">
-          {busy ? <Loader2 size={18} className="animate-spin" /> : <UserPlus size={18} />} Пригласить
-        </button>
-      </form>
+      {usingServer ? (
+        <form onSubmit={addFriend} className="mb-4 rounded-2xl border border-gray-100 bg-white p-4 dark:border-gray-800 dark:bg-[#1e1e1e]">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="flex min-w-0 items-center gap-1 text-xs font-bold text-gray-500">
+              <Search size={14} className="shrink-0" /> Найти пользователя
+            </p>
+            <span className="shrink-0 text-[11px] text-gray-400">
+              {usersLoading ? 'Ищем…' : input.trim() ? `Найдено: ${usersTotal}` : `Всего: ${usersTotal}`}
+            </span>
+          </div>
+          <div className="relative min-w-0">
+            <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              value={input}
+              onChange={(e) => { setInput(e.target.value); setFriendError(''); }}
+              placeholder="Логин в T-Start"
+              aria-label="Поиск пользователя по логину"
+              className="w-full rounded-xl border border-gray-200 bg-gray-50 py-3 pl-9 pr-10 text-sm text-gray-900 outline-none focus:border-yellow-400 dark:border-gray-800 dark:bg-[#121212] dark:text-white"
+            />
+            {input ? (
+              <button type="button" onClick={() => setInput('')} aria-label="Очистить поиск" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/10 dark:hover:text-white">
+                <X size={15} />
+              </button>
+            ) : null}
+          </div>
+          <p className="mt-2 text-[11px] text-gray-400">
+            {input.trim()
+              ? 'Нажми «Добавить» у нужного логина. Enter сработает, если логин совпадает точно.'
+              : 'Все зарегистрированные пользователи. Начни вводить логин, чтобы отфильтровать.'}
+          </p>
+          {usersError ? <p className="mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-500">{usersError}</p> : null}
+          <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
+            {usersLoading && !userResults.length ? (
+              <div className="flex items-center gap-2 rounded-xl bg-gray-50 p-3 text-xs text-gray-500 dark:bg-white/5">
+                <Loader2 size={14} className="animate-spin" /> Загружаем пользователей…
+              </div>
+            ) : null}
+            {userResults.map((u) => {
+              const isAdding = busyName.toLowerCase() === u.username.toLowerCase();
+              return (
+                <div key={u.username} className="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50 p-2.5 dark:border-gray-800 dark:bg-[#121212]">
+                  <span className="min-w-0 truncate text-sm font-semibold text-gray-900 dark:text-white">{u.username}</span>
+                  {u.isFriend ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-green-500/10 px-2 py-1 text-[11px] font-bold text-green-600 dark:text-green-400">
+                      <Check size={13} /> В турнире
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => addFriendByName(u.username)} disabled={busy} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-yellow-400 px-2.5 py-1.5 text-[11px] font-bold text-black transition-colors hover:bg-yellow-500 disabled:opacity-50">
+                      {isAdding ? <Loader2 size={13} className="animate-spin" /> : <UserPlus size={13} />} Добавить
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!usersLoading && !userResults.length ? (
+              <p className="rounded-xl bg-gray-50 p-3 text-xs text-gray-500 dark:bg-white/5">
+                {input.trim() ? 'Пользователи не найдены.' : 'Пока нет других зарегистрированных пользователей.'}
+              </p>
+            ) : null}
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={addFriend} className="mb-4 flex flex-col gap-2 rounded-2xl border border-gray-100 bg-white p-4 dark:border-gray-800 dark:bg-[#1e1e1e] sm:flex-row">
+          <input
+            value={input}
+            onChange={(e) => { setInput(e.target.value); setFriendError(''); }}
+            placeholder="Имя друга или инвайт-код"
+            className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-900 outline-none focus:border-yellow-400 dark:border-gray-800 dark:bg-[#1e1e1e] dark:text-white"
+          />
+          <button type="submit" disabled={input.trim().length < 2 || busy} className="flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-yellow-400 px-4 py-3 text-sm font-bold text-black transition-colors hover:bg-yellow-500 disabled:opacity-50 sm:w-auto">
+            {busy ? <Loader2 size={18} className="animate-spin" /> : <UserPlus size={18} />} Пригласить
+          </button>
+        </form>
+      )}
 
       {friendError ? <p className="mb-4 rounded-xl bg-red-500/10 p-3 text-xs text-red-500">{friendError}</p> : null}
 
@@ -260,27 +382,27 @@ export default function SandboxTournament({ userData, trackEvent }) {
         {leaderboard.map((user) => (
           <div
             key={user.username + user.place}
-            className={`flex items-center justify-between rounded-2xl border p-4 ${
+            className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
               user.isYou
                 ? 'border-yellow-400 bg-yellow-50 dark:border-yellow-500/50 dark:bg-[#2a2416]'
                 : 'border-gray-100 bg-white dark:border-gray-800 dark:bg-[#1e1e1e]'
             }`}
           >
-            <div className="flex min-w-0 items-center gap-4">
+            <div className="flex min-w-0 flex-1 items-center gap-4">
               <span className={`w-6 shrink-0 text-center font-bold ${user.place <= 3 ? 'text-yellow-500' : 'text-gray-400'}`}>{user.place}</span>
-              <span className={`truncate font-medium ${user.isYou ? 'text-yellow-700 dark:text-yellow-400' : 'text-gray-900 dark:text-white'}`}>
+              <span className={`min-w-0 truncate font-medium ${user.isYou ? 'text-yellow-700 dark:text-yellow-400' : 'text-gray-900 dark:text-white'}`}>
                 {user.username} {user.isYou && '(Вы)'}
                 {user.ticker ? <span className="ml-1 text-xs text-gray-400">{user.ticker}</span> : null}
                 {usingServer && user.positions ? <span className="ml-1 text-xs text-gray-400">· {user.positions} поз.</span> : null}
               </span>
             </div>
-            <div className="flex shrink-0 items-center gap-3">
-              <div className={`flex items-center gap-1 font-bold ${user.returnPct >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+            <div className="flex w-full items-center justify-between gap-3 sm:w-auto sm:justify-end">
+              <div className={`flex items-center gap-1 whitespace-nowrap font-bold ${user.returnPct >= 0 ? 'text-green-500' : 'text-red-500'}`}>
                 {user.returnPct >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
                 {fmt(user.returnPct)}
               </div>
               {!user.isYou ? (
-                <button onClick={() => removeFriend(user.username)} disabled={busy} className="p-1 text-gray-300 transition-colors hover:text-red-500 disabled:opacity-50" aria-label="Удалить">
+                <button onClick={() => removeFriend(user.username)} disabled={busy} className="shrink-0 p-1 text-gray-300 transition-colors hover:text-red-500 disabled:opacity-50" aria-label="Удалить">
                   <Trash2 size={16} />
                 </button>
               ) : null}

@@ -20,6 +20,7 @@ async function call(path, { method = 'GET', body } = {}) {
 }
 
 export const getTournament = () => call('/tournament');
+export const getTournamentUsers = (query = '') => call(`/tournament/users?q=${encodeURIComponent(query)}`);
 export const addTournamentFriend = (username) => call('/tournament/friends', {
   method: 'POST',
   body: { username },
