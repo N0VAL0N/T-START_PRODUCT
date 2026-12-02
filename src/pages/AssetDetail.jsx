@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ChevronLeft, Loader2, Lock, TrendingUp, TrendingDown, GraduationCap } from 'lucide-react';
 import { createChart, CandlestickSeries } from 'lightweight-charts';
 import { fmtPrice, fmtChange } from '../utils/format';
@@ -9,6 +9,8 @@ import RiskPill from '../components/ui/RiskPill';
 import MarketStatusPill from '../components/MarketStatusPill';
 import StockExam from '../components/StockExam';
 import { useUserStore } from '../store/userStore';
+import { useAccountMode } from '../hooks/useAccountMode';
+import { useRealAccount } from '../hooks/useRealAccount';
 import { submitExam } from '../api/auth';
 import { fetchRisk } from '../services/invest';
 import { fetchQuotes } from '../api/invest/quotes';
@@ -128,17 +130,24 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const navigate = useNavigate();
   const setQuotes = useUserStore((s) => s.setQuotes);
   const unlockExam = useUserStore((s) => s.unlockExam);
+  const { isReal } = useAccountMode();
+  const real = useRealAccount({ enabled: isReal, includeOperations: false });
 
   const examPassed = userData?.examPassed === true;
-  // Блоки карточки открывает только сданный экзамен. Путешествие — это обучение
-  // (главы), а не набор ключей «глава N → блок N».
-  const unlocked = examPassed;
+  // В реальном режиме карточка открыта для просмотра: экзамен нужен только
+  // игровой торговле, а кнопки сделок здесь всё равно отключены.
+  const unlocked = examPassed || isReal;
   const riskUnlocked = unlocked;
   const chartUnlocked = unlocked;
   const portfolioUnlocked = unlocked;
   const companyUnlocked = unlocked;
-  const buyUnlocked = unlocked;
-  const sellUnlocked = unlocked;
+  const buyUnlocked = unlocked && !isReal;
+  const sellUnlocked = unlocked && !isReal;
+  const realQty = useMemo(() => real.positions.reduce(
+    (sum, p) => (String(p.ticker || '').toUpperCase() === ticker ? sum + (Number(p.quantity) || 0) : sum),
+    0,
+  ), [real.positions, ticker]);
+  const ownedQty = isReal ? realQty : holdingQty(userData?.portfolioStocks, ticker);
 
   // Котировка уже могла быть загружена на Маркете — открываем карточку мгновенно.
   const cachedQuote = useUserStore((s) => s.quotes[ticker]);
@@ -262,8 +271,8 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         </div>
 
         {/* Экзамен по акции: единственная проверка, открывающая блоки и торговлю.
-            После сдачи плашка исчезает — карточка уже полностью доступна. */}
-        {!examPassed && (
+            В реальном режиме карточка только для чтения — экзамен не нужен. */}
+        {!examPassed && !isReal && (
           <div className="mb-6 p-4 rounded-2xl border border-yellow-500/30 bg-gradient-to-r from-yellow-50 to-orange-50 dark:from-[#2a2416] dark:to-[#2a1f16]">
             <div className="flex items-start gap-3 mb-3">
               <GraduationCap size={22} className="text-yellow-500 shrink-0 mt-0.5" />
@@ -347,16 +356,24 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         {/* Блок 4: У меня в портфеле */}
         {portfolioUnlocked ? (
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
-            <p className="text-xs text-gray-500 mb-1">У меня в портфеле</p>
-            {holdingQty(userData?.portfolioStocks, stock.ticker) > 0 ? (
+            <p className="text-xs text-gray-500 mb-1">{isReal ? 'У меня на реальном счёте' : 'У меня в портфеле'}</p>
+            {isReal && real.loading && !real.portfolio ? (
+              <p className="text-sm text-gray-500">Загружаем реальный портфель…</p>
+            ) : isReal && real.accessError ? (
+              <p className="text-sm text-gray-500">
+                Нет доступа к реальному счёту. <Link to="/settings" className="font-bold text-yellow-600 underline dark:text-yellow-500">Ввести код</Link>
+              </p>
+            ) : ownedQty > 0 ? (
               <>
                 <p className="text-lg font-bold text-gray-900 dark:text-white">
-                  {holdingQty(userData.portfolioStocks, stock.ticker)} шт.
+                  {ownedQty} шт.
                 </p>
-                <p className="text-sm text-green-500">Стоимость: {fmtPrice(stock.price * holdingQty(userData.portfolioStocks, stock.ticker))}</p>
+                <p className="text-sm text-green-500">Стоимость: {fmtPrice(stock.price * ownedQty)}</p>
               </>
             ) : (
-              <p className="text-sm text-gray-500">У меня в портфеле нет акций</p>
+              <p className="text-sm text-gray-500">
+                {isReal ? 'На реальном счёте нет этой бумаги' : 'У меня в портфеле нет акций'}
+              </p>
             )}
           </div>
         ) : (
@@ -375,20 +392,33 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           <LockedNotice onOpen={() => setExamOpen(true)} />
         )}
 
-        {/* Блок 6: Кнопки Купить / Продать */}
-        <div className="flex gap-3 mt-8">
-          {buyUnlocked && (
-            <button onClick={() => { onClose?.(); navigate(`/buy/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
-              Купить
-            </button>
-          )}
-          {sellUnlocked && (
-            <button onClick={() => { onClose?.(); navigate(`/sell/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
-              Продать
-            </button>
-          )}
-        </div>
-        {!examPassed && (
+        {/* Блок 6: кнопки торговли только в песочнице. */}
+        {isReal ? (
+          <div className="mt-8 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+            <p className="font-bold">Реальный счёт: только просмотр</p>
+            <p className="mt-1 text-xs opacity-90">
+              Покупка и продажа через T-Start отключены. Реальные заявки не отправляются —
+              это защита контура, а не временная ошибка.
+            </p>
+            <Link to="/settings" className="mt-3 inline-flex text-xs font-bold underline">
+              Настройки режима и доступа
+            </Link>
+          </div>
+        ) : (
+          <div className="flex gap-3 mt-8">
+            {buyUnlocked && (
+              <button onClick={() => { onClose?.(); navigate(`/buy/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+                Купить
+              </button>
+            )}
+            {sellUnlocked && (
+              <button onClick={() => { onClose?.(); navigate(`/sell/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+                Продать
+              </button>
+            )}
+          </div>
+        )}
+        {!examPassed && !isReal && (
           <div className="mt-4">
             <LockedNotice
               onOpen={() => setExamOpen(true)}
@@ -398,7 +428,11 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           </div>
         )}
 
-        <p className="text-[10px] text-gray-400 text-center mt-3">Котировки T-Invest API. Сделки — в тестовой песочнице. Не является ИИР.</p>
+        <p className="text-[10px] text-gray-400 text-center mt-3">
+          {isReal
+            ? 'Котировки T-Invest API. Реальный счёт — только просмотр. Не является ИИР.'
+            : 'Котировки T-Invest API. Сделки — в тестовой песочнице. Не является ИИР.'}
+        </p>
       </div>
 
       {/* Экзамен: мини-тест, открывающий блоки и торговлю */}

@@ -90,10 +90,6 @@ function normalizeUserData(data) {
     chaptersDone: Array.isArray(data.chaptersDone) ? data.chaptersDone : [],
     sandboxAccountId: data.sandboxAccountId || null,
     friendInvites: Array.isArray(data.friendInvites) ? data.friendInvites : [],
-    // 'sandbox' — тренировочный демо-счёт (по умолчанию), 'real' — подключён реальный счёт.
-    accountMode: data.accountMode === 'real' ? 'real' : 'sandbox',
-    // Маска карты для «реального» режима (напр. «•••• 4242»). Только маскированные данные.
-    cardMask: data.cardMask || null,
     // ---------- наряды маскота ----------
     // Надетый сейчас наряд и список открытых (по умолчанию — только базовый).
     activeOutfit: typeof data.activeOutfit === 'string' ? data.activeOutfit : 'default',
@@ -115,6 +111,10 @@ export const useUserStore = create(
       onboardingDone: false,
       // id/логин серверного пользователя (из /api/auth), если аккаунты включены.
       serverUser: null,
+      // Глобальный режим данных: 'sandbox' — игровой портфель, 'real' — read-only
+      // данные брокерского счёта. Это выбор экрана, а не право на торговлю:
+      // реальные ручки всё равно закрыты на сервере (MCP-код + read-only).
+      accountMode: 'sandbox',
       // true, когда persist закончил читать IndexedDB. До этого UI не должен
       // показывать онбординг — иначе будет «мигание» при обновлении страницы.
       _hasHydrated: false,
@@ -188,8 +188,6 @@ export const useUserStore = create(
               chaptersDone: [],
               sandboxAccountId: null,
               friendInvites: [],
-              accountMode: 'sandbox',
-              cardMask: null,
               activeOutfit: 'default',
               unlockedOutfits: initialOutfits(),
               tournamentBestPlace: null,
@@ -328,11 +326,10 @@ export const useUserStore = create(
       setSandboxAccountId: (accountId) =>
         set((s) => (s.userData ? { userData: { ...s.userData, sandboxAccountId: accountId } } : s)),
 
-      // Переключение режима счёта: 'sandbox' (демо) или 'real' (реальный, после ввода карты).
-      setAccountMode: (mode, cardMask = null) =>
-        set((s) => (s.userData
-          ? { userData: { ...s.userData, accountMode: mode === 'real' ? 'real' : 'sandbox', cardMask } }
-          : s)),
+      // Переключение режима отображения. Не пишет userData и не отправляется
+      // в PUT /api/state: сервер по-прежнему не доверяет клиенту реальный контур.
+      setAccountMode: (mode) =>
+        set({ accountMode: mode === 'real' ? 'real' : 'sandbox' }),
 
       completeChapter: (chapterId) =>
         set((s) => {
@@ -403,10 +400,6 @@ export const useUserStore = create(
           for (const key of CLIENT_KEYS) {
             if (state[key] !== undefined) next[key] = state[key];
           }
-          // Реальный режим пока не подключён к брокеру: не восстанавливаем
-          // ложный 'real' из старого кэша/состояния.
-          next.accountMode = 'sandbox';
-          next.cardMask = null;
           if (Array.isArray(state.analytics)) next.analytics = capAnalytics(state.analytics);
 
           return { userData: next };
@@ -453,7 +446,7 @@ export const useUserStore = create(
       setUserData: (userData) => set({ userData: normalizeUserData(userData) }),
 
       // ---------- сброс ----------
-      resetAccount: () => set({ userData: null }),
+      resetAccount: () => set({ userData: null, accountMode: 'sandbox' }),
     }),
     {
       name: STORAGE_KEY,
@@ -465,6 +458,7 @@ export const useUserStore = create(
         isDark: state.isDark,
         onboardingDone: state.onboardingDone,
         serverUser: state.serverUser,
+        accountMode: state.accountMode,
         quotes: state.quotes,
         quotesAt: state.quotesAt,
       }),
@@ -477,6 +471,7 @@ export const useUserStore = create(
             isDark: typeof p.isDark === 'boolean' ? p.isDark : current.isDark,
             onboardingDone: typeof p.onboardingDone === 'boolean' ? p.onboardingDone : false,
             serverUser: p.serverUser || null,
+            accountMode: p.accountMode === 'real' ? 'real' : 'sandbox',
             userData: normalizeUserData(p.userData),
           };
         } catch (e) {

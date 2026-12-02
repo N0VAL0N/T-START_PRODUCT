@@ -1,15 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
-import {
-  getRealStatus,
-  getRealAccounts,
-  getRealPortfolio,
-  getRealOperations,
-} from '../api/realAccount';
+import { ArrowLeft, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useRealAccount } from '../hooks/useRealAccount';
 import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccountBadge from '../components/real/RealAccountBadge';
-import RealAccountNotice from '../components/real/RealAccountNotice';
+import RealAccountGate from '../components/real/RealAccountGate';
 import RealAccountSummary from '../components/real/RealAccountSummary';
 import RealPositionsList from '../components/real/RealPositionsList';
 import RealOperationsList from '../components/real/RealOperationsList';
@@ -18,80 +12,18 @@ import RealOperationsList from '../components/real/RealOperationsList';
 // не вызывает /api/trade и не пересекается с песочницей.
 export default function RealAccount() {
   const navigate = useNavigate();
-  const [status, setStatus] = useState(null);
-  const [accounts, setAccounts] = useState([]);
-  const [accountId, setAccountId] = useState('');
-  const [portfolio, setPortfolio] = useState(null);
-  const [operations, setOperations] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [accessError, setAccessError] = useState(false);
-  // Защита от гонки: ответ на старый счёт не должен перетирать новый.
-  const requestRef = useRef(0);
-
-  const load = useCallback(async (preferredId = '') => {
-    const requestId = ++requestRef.current;
-    setLoading(true);
-    setError('');
-    setAccessError(false);
-    try {
-      const s = await getRealStatus();
-      if (requestId !== requestRef.current) return;
-      setStatus(s);
-      // accessEnabled === false: сервер знает URL/токен, но код доступа ещё не
-      // настроен. Не дёргаем /api/real/accounts — покажем понятную подсказку.
-      if (!s.enabled || s.accessEnabled === false || s.accountsEnabled === false) {
-        setAccounts([]);
-        setPortfolio(null);
-        setOperations([]);
-        return;
-      }
-
-      const a = await getRealAccounts();
-      if (requestId !== requestRef.current) return;
-      const list = a.accounts || [];
-      setAccounts(list);
-      const nextId = list.some((a) => a.id === preferredId) ? preferredId : (list[0]?.id || '');
-      setAccountId(nextId);
-      if (!nextId) {
-        setPortfolio(null);
-        setOperations([]);
-        return;
-      }
-
-      const [p, o] = await Promise.all([
-        getRealPortfolio(nextId),
-        getRealOperations(nextId),
-      ]);
-      if (requestId !== requestRef.current) return;
-      setPortfolio(p);
-      setOperations(o.operations || []);
-    } catch (e) {
-      if (requestId !== requestRef.current) return;
-      // «Нужен доступ» — только про код/сессию. Ошибки брокера (401/403 от
-      // T-Invest, allowlist) показываем как ошибку, а не предлагаем ввести код.
-      if (e.code === 'MCP_ACCESS_REQUIRED' || e.code === 'AUTH_REQUIRED') {
-        setAccessError(true);
-      }
-      setError(e.message || 'Не удалось загрузить реальный счёт.');
-    } finally {
-      if (requestId === requestRef.current) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    // Загрузка — внешний запрос; setState происходит уже в async-колбэке.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
-  }, [load]);
-
-  const onSelectAccount = (id) => {
-    // Не показываем цифры прошлого счёта, пока грузится выбранный.
-    setPortfolio(null);
-    setOperations([]);
-    setAccountId(id);
-    load(id);
-  };
+  const {
+    status,
+    accounts,
+    accountId,
+    portfolio,
+    operations,
+    loading,
+    error,
+    accessError,
+    selectAccount,
+    reload,
+  } = useRealAccount({ includeOperations: true });
 
   const selected = accounts.find((a) => a.id === accountId) || null;
 
@@ -116,7 +48,7 @@ export default function RealAccount() {
             </p>
           </div>
           <button
-            onClick={() => load(accountId)}
+            onClick={reload}
             disabled={loading}
             className="rounded-xl border border-gray-200 p-2.5 text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
             aria-label="Обновить"
@@ -125,7 +57,7 @@ export default function RealAccount() {
           </button>
         </div>
         <div className="mt-4">
-          <PortfolioModeSwitch active="real" />
+          <PortfolioModeSwitch value="real" />
         </div>
       </header>
 
@@ -136,60 +68,14 @@ export default function RealAccount() {
         </div>
       ) : null}
 
-      {loading && !status ? (
-        <div className="flex justify-center py-20">
-          <Loader2 size={34} className="animate-spin text-yellow-500" />
-        </div>
-      ) : !status && error ? (
-        <RealAccountNotice
-          variant="error"
-          title="Не удалось проверить реальный счёт"
-          description={error}
-        />
-      ) : !status?.enabled ? (
-        <RealAccountNotice
-          variant="setup"
-          title="Реальный счёт не подключён на сервере"
-          description="В Vercel должны быть заданы MCP_URL, MCP_TOKEN и MCP_READ_ONLY=1. После добавления переменных перезапустите deployment."
-        />
-      ) : status?.accountsEnabled === false ? (
-        <RealAccountNotice
-          variant="setup"
-          title="Аккаунты на сервере выключены"
-          description="Реальный счёт требует входа в профиль: задайте DATABASE_URL и JWT_SECRET. Без них контур закрыт fail-closed."
-        />
-      ) : status?.accessEnabled === false ? (
-        <RealAccountNotice
-          variant="setup"
-          title="На сервере не настроен код доступа"
-          description="Для реального счёта нужны MCP_ACCESS_CODE и JWT_SECRET — тот же код, что и в настройках MCP. Транспорт готов, но контур закрыт fail-closed."
-        />
-      ) : accessError ? (
-        <RealAccountNotice
-          variant="access"
-          title="Нужен доступ к реальному счёту"
-          description="Сначала подтвердите код доступа в настройках. Это отдельный контур: он не влияет на игровой портфель и песочницу."
-        />
-      ) : error && accounts.length === 0 ? (
-        <RealAccountNotice
-          variant="error"
-          title="Не удалось загрузить реальный счёт"
-          description={error}
-        />
-      ) : accounts.length === 0 ? (
-        <RealAccountNotice
-          variant="empty"
-          title="Нет доступных реальных счетов"
-          description="Токен действителен, но брокер не вернул ни одного счёта. Проверьте MCP_ACCOUNT_ID: если он задан, доступен только этот счёт."
-        />
-      ) : (
+      <RealAccountGate state={{ status, accounts, loading, error, accessError }}>
         <div className="space-y-4">
           {accounts.length > 1 ? (
             <label className="flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
               <span className="font-medium">Счёт:</span>
               <select
                 value={accountId}
-                onChange={(e) => onSelectAccount(e.target.value)}
+                onChange={(e) => selectAccount(e.target.value)}
                 className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-[#1e1e1e] dark:text-white"
               >
                 {accounts.map((a) => (
@@ -218,7 +104,7 @@ export default function RealAccount() {
             Реальный контур работает в режиме read-only: заявки, пополнения и выводы через T-Start недоступны.
           </div>
         </div>
-      )}
+      </RealAccountGate>
     </div>
   );
 }

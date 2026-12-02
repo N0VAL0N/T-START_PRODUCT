@@ -6,11 +6,19 @@ import { useQuotes } from '../hooks/useQuotes';
 import DepositModal from '../components/DepositModal';
 import GoalModal from '../components/GoalModal';
 import TradeHistory from '../components/profile/TradeHistory';
+import RealDashboard from './RealDashboard';
 import { useUserStore } from '../store/userStore';
 import { aggregateHoldings } from '../utils/portfolio';
 import { fmtPrice } from '../utils/format';
 
-export default function Dashboard({ userData, onOpenChat, trackEvent }) {
+// Главная в реальном режиме — отдельный read-only экран брокерского счёта.
+// Игровой дашборд остаётся в песочнице без изменений.
+export default function Dashboard(props) {
+  const isReal = useUserStore((s) => s.accountMode === 'real');
+  return isReal ? <RealDashboard /> : <SandboxDashboard {...props} />;
+}
+
+function SandboxDashboard({ userData, onOpenChat, trackEvent }) {
   const navigate = useNavigate();
   const [depositOpen, setDepositOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);

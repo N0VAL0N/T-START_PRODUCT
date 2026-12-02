@@ -9,7 +9,7 @@ const MAX_PARALLEL = 3;
 const INITIAL_LIMIT = 30;
 const LOAD_STEP = 10;
 
-export function useMarket({ userData } = {}) {
+export function useMarket({ userData, myTickers = null } = {}) {
   const [activeFilter, setActiveFilter] = useState('all');
   const [query, setQuery] = useState('');
 
@@ -141,6 +141,13 @@ export function useMarket({ userData } = {}) {
     return () => { if (target) observer.unobserve(target); };
   }, [visibleCount, allTickers, pricesMap, loadPrices]);
 
+  const myTickerSet = useMemo(() => {
+    if (myTickers != null) {
+      return new Set((Array.isArray(myTickers) ? myTickers : []).map((t) => String(t).toUpperCase()));
+    }
+    return new Set((userData?.portfolioStocks || []).map((p) => String(p?.ticker || '').toUpperCase()));
+  }, [myTickers, userData?.portfolioStocks]);
+
   const displayStocks = useMemo(() => {
     let list = allTickers.map((t) => {
       const priceData = pricesMap[t.ticker];
@@ -163,7 +170,7 @@ export function useMarket({ userData } = {}) {
     if (preset === 'first_time') list = list.filter((s) => FIRST_TIME.includes(s.ticker));
     if (preset === 'bluechip') list = list.filter((s) => BLUECHIP.includes(s.ticker));
     if (preset === 'dividend') list = list.filter((s) => DIVIDEND.includes(s.ticker));
-    if (preset === 'my') list = list.filter((s) => userData?.portfolioStocks?.some((p) => p.ticker === s.ticker));
+    if (preset === 'my') list = list.filter((s) => myTickerSet.has(s.ticker));
 
     if (sector) {
       const sec = sectorById(sector);
@@ -172,7 +179,7 @@ export function useMarket({ userData } = {}) {
 
     if (activeFilter === 'safe') list = list.filter((s) => s.riskLevel === 'Низкий');
     if (activeFilter === 'growth') list = list.filter((s) => s.change > 0);
-    if (activeFilter === 'my') list = list.filter((s) => userData?.portfolioStocks?.some((p) => p.ticker === s.ticker));
+    if (activeFilter === 'my') list = list.filter((s) => myTickerSet.has(s.ticker));
 
     if (query.trim()) {
       const q = query.toLowerCase();
@@ -182,7 +189,7 @@ export function useMarket({ userData } = {}) {
     if (preset === 'first_time') list = [...list].sort((a, b) => FIRST_TIME.indexOf(a.ticker) - FIRST_TIME.indexOf(b.ticker));
 
     return list.slice(0, visibleCount);
-  }, [allTickers, pricesMap, risksMap, pricesSettled, onlyRu, priceMax, preset, sector, activeFilter, query, userData, visibleCount]);
+  }, [allTickers, pricesMap, risksMap, pricesSettled, onlyRu, priceMax, preset, sector, activeFilter, query, visibleCount, myTickerSet]);
 
   const busy = loading || refreshing;
 

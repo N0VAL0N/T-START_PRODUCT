@@ -4,11 +4,19 @@ import { ArrowLeft, TrendingUp, TrendingDown, Plus, Loader2, Briefcase } from 'l
 import { fmtPrice, fmtChange } from '../utils/format';
 import RiskPill from '../components/ui/RiskPill';
 import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
+import RealAccount from './RealAccount';
+import { useUserStore } from '../store/userStore';
 import { useQuotes } from '../hooks/useQuotes';
 import { aggregateHoldings } from '../utils/portfolio';
 
-// Страница портфеля: все бумаги пользователя с живыми ценами и действиями.
+// Страница портфеля: в песочнице — игровые бумаги, в реальном режиме —
+// изолированный read-only экран брокерского счёта.
 export default function Portfolio({ userData }) {
+  const isReal = useUserStore((s) => s.accountMode === 'real');
+  return isReal ? <RealAccount /> : <SandboxPortfolio userData={userData} />;
+}
+
+function SandboxPortfolio({ userData }) {
   const navigate = useNavigate();
   const stocks = useMemo(() => userData.portfolioStocks || [], [userData.portfolioStocks]);
 
@@ -49,7 +57,7 @@ export default function Portfolio({ userData }) {
           {loading && <Loader2 size={16} className="animate-spin text-yellow-500" />}
         </div>
         <div className="mt-4">
-          <PortfolioModeSwitch active="virtual" />
+          <PortfolioModeSwitch />
         </div>
       </header>
 

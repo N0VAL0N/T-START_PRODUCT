@@ -9,14 +9,14 @@ import ThinkingBubble from './chat/ThinkingBubble';
 import MarketStatusPill from './MarketStatusPill';
 import { useChat } from '../hooks/useChat';
 
-export default function ChatModal({ onClose, userData, executeTrade, onTrade, trackEvent }) {
+export default function ChatModal({ onClose, userData, executeTrade, onTrade, readOnly = false, trackEvent }) {
   const [input, setInput] = useState('');
   const messagesEndRef = useRef(null);
 
   const {
     activeOutfit, messages, isThinking, suggestedStocks, stockCards,
     sendMessage, selectStock, confirmTrade, confirmOrder, dismissOrder, cancelStock,
-  } = useChat({ userData, executeTrade, onTrade, trackEvent, open: true });
+  } = useChat({ userData, executeTrade, onTrade, readOnly, trackEvent, open: true });
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -44,7 +44,7 @@ export default function ChatModal({ onClose, userData, executeTrade, onTrade, tr
             <div>
               <h3 className="font-bold text-lg text-gray-900 dark:text-white">Ти-Стартик</h3>
               <p className="text-[11px] text-green-500 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" /> AI онлайн · песочница
+                <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" /> AI онлайн · {readOnly ? 'реальный счёт (read-only)' : 'песочница'}
               </p>
             </div>
           </div>

@@ -16,6 +16,7 @@ import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
 import { createMcpAccess } from './mcp.mjs';
 import { createRealAccount } from './realAccount.mjs';
+import { createTournament } from './tournament.mjs';
 import { apiError, toHttpError } from './errors.mjs';
 import { createLimiter, createDbLimiter, clientIp } from './ratelimit.mjs';
 
@@ -58,6 +59,13 @@ const mcp = createMcpAccess({
 // Реальный счёт — отдельный read-only контур, не связанный с песочницей и
 // игровым портфелем. Токен брокера читается только из config (Vercel ENV).
 const realAccount = createRealAccount({ config, httpsJson });
+// Дружеский вызов: серверный лидерборд по зарегистрированным пользователям.
+// Без БД/аккаунтов модуль вернёт 503, а клиент останется в локальном режиме.
+const tournament = createTournament({
+  accountsEnabled: accounts.enabled,
+  getCurrentUser: (req) => accounts.currentUser(req),
+  invest,
+});
 if (!accounts.enabled) {
   console.log('[accounts] выключены (нет DATABASE_URL и/или JWT_SECRET) — фичи аккаунтов недоступны.');
 }
@@ -79,6 +87,11 @@ const moneyLimiter = isDbAvailable()
 // пользователя и fail-closed при недоступности общего счётчика в БД.
 const realLimiter = isDbAvailable()
   ? createDbLimiter({ windowMs: 60_000, max: 30, failClosed: true })
+  : createLimiter({ windowMs: 60_000, max: 30 });
+// Турнир читает портфели и котировки: ограничиваем 30 запросов в минуту.
+// Без БД счётчик локальный — это только социальная ручка, деньги не двигает.
+const socialLimiter = isDbAvailable()
+  ? createDbLimiter({ windowMs: 60_000, max: 30 })
   : createLimiter({ windowMs: 60_000, max: 30 });
 
 /** true — запрос отклонён (ответ уже отправлен). */
@@ -347,6 +360,28 @@ async function handler(req, res) {
     if (path === '/api/me' && req.method === 'GET') {
       const r = await accounts.getMe(req);
       return send(res, r.status, r.body);
+    }
+
+    // ---------- Дружеский вызов (серверный лидерборд) ----------
+    if (path === '/api/tournament' && req.method === 'GET') {
+      const key = await getUserKey(req);
+      if (await tooMany(res, socialLimiter, `social:${key || clientIp(req)}`)) return;
+      const r = await tournament.leaderboard(req);
+      return send(res, r.status, r.body, NO_STORE);
+    }
+    if (path === '/api/tournament/friends' && req.method === 'POST') {
+      const key = await getUserKey(req);
+      if (await tooMany(res, socialLimiter, `social:${key || clientIp(req)}`)) return;
+      const body = await readBody(req);
+      const r = await tournament.addFriend(req, body?.username);
+      return send(res, r.status, r.body, NO_STORE);
+    }
+    if (path === '/api/tournament/friends' && req.method === 'DELETE') {
+      const key = await getUserKey(req);
+      if (await tooMany(res, socialLimiter, `social:${key || clientIp(req)}`)) return;
+      const body = await readBody(req);
+      const r = await tournament.removeFriend(req, body?.username || url.searchParams.get('username'));
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // Частичное обновление защищаемого состояния (баланс, портфель, достижения…).

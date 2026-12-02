@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense, } from 'react';
-import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
-import { ChevronLeft } from 'lucide-react';
+import { BrowserRouter, Routes, Route, useParams, useNavigate, useLocation, Link } from 'react-router-dom';
+import { ChevronLeft, Landmark } from 'lucide-react';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
 import Dashboard from './pages/Dashboard';
@@ -17,7 +17,6 @@ const Profile = lazy(() => import('./pages/Profile'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const Tournament = lazy(() => import('./pages/Tournament'));
 const Portfolio = lazy(() => import('./pages/Portfolio'));
-const RealAccount = lazy(() => import('./pages/RealAccount'));
 const AssetDetail = lazy(() => import('./pages/AssetDetail'));
 const Story = lazy(() => import('./pages/Story'));
 const Wardrobe = lazy(() => import('./pages/Wardrobe'));
@@ -30,6 +29,16 @@ function PageFallback() {
       <div className="w-8 h-8 border-4 border-yellow-400 border-t-transparent rounded-full animate-spin" />
     </div>
   );
+}
+
+// Старый прямой адрес /real-account оставляем как alias: он включает режим
+// реального счёта и открывает общий /portfolio. Отдельной страницы больше нет.
+function RealAccountEntry({ userData }) {
+  const setAccountMode = useUserStore((s) => s.setAccountMode);
+  useEffect(() => {
+    setAccountMode('real');
+  }, [setAccountMode]);
+  return <Portfolio userData={userData} />;
 }
 
 // Ключ идемпотентности сделки: повторный клик/ретрай с тем же ключом
@@ -64,6 +73,31 @@ function TradeLoading({ isSell, ticker, onBack }) {
   );
 }
 
+function RealTradeBlocked({ ticker, isSell }) {
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-[#0a0a0a] flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-3xl border border-emerald-200 bg-white p-6 text-center dark:border-emerald-500/30 dark:bg-[#1e1e1e]">
+        <Landmark size={38} className="mx-auto mb-3 text-emerald-500" />
+        <p className="text-lg font-bold text-gray-900 dark:text-white">
+          Реальный счёт: {isSell ? 'продажа' : 'покупка'} недоступна
+        </p>
+        <p className="mt-2 text-sm text-gray-500">
+          В режиме реального счёта T-Start работает только на чтение. Заявка по {ticker} не создана.
+          Для тренировки переключись в песочницу в настройках.
+        </p>
+        <div className="mt-5 flex flex-col gap-2">
+          <Link to="/portfolio" className="rounded-xl bg-yellow-400 px-4 py-3 text-sm font-bold text-black hover:bg-yellow-500">
+            Открыть реальный портфель
+          </Link>
+          <Link to="/settings" className="rounded-xl bg-gray-100 px-4 py-3 text-sm font-bold text-gray-800 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-200">
+            Настройки режима
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TradePage({ userData, onTrade, trackEvent }) {
   const { ticker } = useParams();
   const navigate = useNavigate();
@@ -75,6 +109,7 @@ function TradePage({ userData, onTrade, trackEvent }) {
   // и модалка сделки появляется мгновенно (без чёрного экрана).
   const cachedQuote = useUserStore((s) => s.quotes[symbol]);
   const setQuotes = useUserStore((s) => s.setQuotes);
+  const accountMode = useUserStore((s) => s.accountMode);
   const [fresh, setFresh] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,6 +118,7 @@ function TradePage({ userData, onTrade, trackEvent }) {
   const attemptRef = useRef(null);
 
   useEffect(() => {
+    if (accountMode === 'real') return undefined;
     let alive = true;
     fetchQuotes([symbol])
       .then((q) => {
@@ -94,7 +130,9 @@ function TradePage({ userData, onTrade, trackEvent }) {
       })
       .catch(() => { /* остаёмся на кэше */ });
     return () => { alive = false; };
-  }, [symbol, setQuotes]);
+  }, [symbol, setQuotes, accountMode]);
+
+  if (accountMode === 'real') return <RealTradeBlocked ticker={symbol} isSell={isSell} />;
 
   const freshMatches = String(fresh?.ticker || '').toUpperCase() === symbol;
   const stock = freshMatches ? fresh : (cachedQuote?.price != null ? cachedQuote : null);
@@ -181,6 +219,7 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
 
   const userData = useUserStore((s) => s.userData);
+  const accountMode = useUserStore((s) => s.accountMode);
   const isDark = useUserStore((s) => s.isDark);
   const setIsDark = useUserStore((s) => s.setIsDark);
   const hasHydrated = useUserStore((s) => s._hasHydrated);
@@ -342,6 +381,15 @@ export default function App() {
   // цену по котировке MOEX, баланс, портфель — в транзакции и с журналом в БД.
   // Клиент присылает тикер/кол-во, но не цену и не итог.
   const tradeAction = async (stock, qty = 1, side = 'buy', clientOrderId = null) => {
+    // Реальный контур read-only: даже если кнопка где-то осталась, заявка
+    // не дойдёт ни до /api/trade, ни до песочницы T-Invest.
+    if (accountMode === 'real') {
+      return {
+        ok: false,
+        code: 'REAL_READ_ONLY',
+        message: 'В реальном режиме сделки через T-Start отключены. Переключись в песочницу.',
+      };
+    }
     const ticker = String(stock?.ticker || '').toUpperCase();
     const count = Math.max(1, Math.floor(Number(qty) || 1));
     const unit = Number(stock?.priceExact ?? stock?.price) || 0;
@@ -400,7 +448,7 @@ export default function App() {
                     <Routes>
                       <Route path="/" element={<Dashboard userData={userData} onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} />} />
                       <Route path="/portfolio" element={<Portfolio userData={userData} />} />
-                      <Route path="/real-account" element={<RealAccount />} />
+                      <Route path="/real-account" element={<RealAccountEntry userData={userData} />} />
                       <Route path="/asset/:ticker" element={<AssetDetail userData={userData} activeOutfit={userData?.activeOutfit} />} />
                       <Route path="/market" element={<Market onOpenChat={() => setIsChatOpen(true)} trackEvent={trackEvent} userData={userData} activeOutfit={userData?.activeOutfit} />} />
                       <Route path="/buy/:ticker" element={<TradePage onTrade={tradeAction} userData={userData} trackEvent={trackEvent} />} />
@@ -424,7 +472,13 @@ export default function App() {
                 {isChatOpen && (
                   <ErrorBoundary>
                     <Suspense fallback={null}>
-                      <ChatModal onClose={() => setIsChatOpen(false)} userData={userData} onTrade={tradeAction} trackEvent={trackEvent} />
+                      <ChatModal
+                        onClose={() => setIsChatOpen(false)}
+                        userData={userData}
+                        onTrade={tradeAction}
+                        readOnly={accountMode === 'real'}
+                        trackEvent={trackEvent}
+                      />
                     </Suspense>
                   </ErrorBoundary>
                 )}

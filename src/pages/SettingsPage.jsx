@@ -5,9 +5,11 @@ import {
   Loader2, ShieldCheck, Lock,
 } from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
+import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import { useUserStore } from '../store/userStore';
 import { logout as apiLogout } from '../api/auth';
 import { getMcpStatus, unlockMcp, lockMcp } from '../api/mcp';
+import { getRealStatus } from '../api/realAccount';
 
 export default function SettingsPage({ userData }) {
   const navigate = useNavigate();
@@ -18,10 +20,16 @@ export default function SettingsPage({ userData }) {
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpError, setMcpError] = useState('');
   const [mcpMessage, setMcpMessage] = useState('');
+  const [pendingReal, setPendingReal] = useState(false);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeError, setModeError] = useState('');
 
   const resetStoreAccount = useUserStore((s) => s.resetAccount);
+  const accountMode = useUserStore((s) => s.accountMode);
+  const setAccountMode = useUserStore((s) => s.setAccountMode);
 
   const openMcp = async () => {
+    setPendingReal(false);
     setMcpOpen(true);
     setMcpError('');
     setMcpMessage('');
@@ -30,6 +38,48 @@ export default function SettingsPage({ userData }) {
       setMcpStatus(await getMcpStatus());
     } catch (e) {
       setMcpError(e?.message || 'Не удалось проверить доступ к MCP.');
+    }
+  };
+
+  // Переключение режима: реальный включаем только после проверки, что контур
+  // настроен и код доступа уже подтверждён. Иначе открываем модалку кода.
+  const selectMode = async (mode) => {
+    if (mode === accountMode || modeBusy) return;
+    setModeError('');
+    if (mode === 'sandbox') {
+      setAccountMode('sandbox');
+      setPendingReal(false);
+      return;
+    }
+
+    setModeBusy(true);
+    try {
+      const [real, mcp] = await Promise.all([getRealStatus(), getMcpStatus()]);
+      setMcpStatus(mcp);
+      if (!real.enabled) {
+        setModeError('Реальный счёт не настроен на сервере: нужны MCP_URL, MCP_TOKEN и MCP_READ_ONLY=1.');
+        return;
+      }
+      if (!mcp.enabled) {
+        setPendingReal(true);
+        setMcpOpen(true);
+        setMcpError('На сервере не задан MCP_ACCESS_CODE или JWT_SECRET — доступ закрыт fail-closed.');
+        return;
+      }
+      if (mcp.unlocked) {
+        setAccountMode('real');
+        navigate('/portfolio');
+        return;
+      }
+      setPendingReal(true);
+      setMcpOpen(true);
+      setMcpCode('');
+      setMcpError('');
+      setMcpMessage('Подтверди код — и приложение переключится на реальный счёт.');
+    } catch (e) {
+      setModeError(e?.message || 'Не удалось проверить реальный счёт.');
+    } finally {
+      setModeBusy(false);
     }
   };
 
@@ -45,6 +95,12 @@ export default function SettingsPage({ userData }) {
       setMcpCode('');
       setMcpStatus((prev) => ({ ...(prev || {}), enabled: true, unlocked: true, transportReady: r.transportReady }));
       setMcpMessage(r.message || 'Код принят.');
+      if (pendingReal) {
+        setPendingReal(false);
+        setAccountMode('real');
+        setMcpOpen(false);
+        navigate('/portfolio');
+      }
     } catch (err) {
       setMcpError(err?.message || 'Неверный код доступа.');
     } finally {
@@ -59,6 +115,9 @@ export default function SettingsPage({ userData }) {
       await lockMcp();
       setMcpStatus((prev) => ({ ...(prev || {}), unlocked: false, expiresAt: null }));
       setMcpMessage('Доступ к MCP закрыт.');
+      // Закрываем и режим реального счёта: иначе экраны останутся на контуре,
+      // который сервер уже не пускает.
+      if (accountMode === 'real') setAccountMode('sandbox');
     } catch (err) {
       setMcpError(err?.message || 'Не удалось закрыть доступ.');
     } finally {
@@ -102,6 +161,37 @@ export default function SettingsPage({ userData }) {
             </div>
             <KeyRound size={18} className="text-gray-400 shrink-0" />
           </button>
+        </div>
+
+        <div>
+          <p className="text-xs font-bold text-gray-500 mb-2 px-2">РЕЖИМ ДАННЫХ</p>
+          <div className="p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-medium text-sm text-gray-900 dark:text-white">Песочница или реальный счёт</p>
+                <p className="text-xs text-gray-500">
+                  {accountMode === 'real'
+                    ? 'Сейчас открыт реальный счёт: только просмотр.'
+                    : 'Сейчас открыт виртуальный портфель и сделки в песочнице.'}
+                </p>
+              </div>
+              <PortfolioModeSwitch
+                value={accountMode}
+                onChange={selectMode}
+                disabled={modeBusy}
+                navigateOnChange={false}
+              />
+            </div>
+            {modeBusy && (
+              <p className="mt-3 inline-flex items-center gap-1.5 text-xs text-gray-500">
+                <Loader2 size={13} className="animate-spin" /> Проверяем доступ…
+              </p>
+            )}
+            {modeError && <p className="mt-3 text-xs text-red-500">{modeError}</p>}
+            <p className="mt-3 text-[11px] text-gray-400">
+              Реальный режим не включает торговлю: это read-only данные брокера. Для сделок переключись в песочницу.
+            </p>
+          </div>
         </div>
 
         <div>
@@ -157,7 +247,7 @@ export default function SettingsPage({ userData }) {
                 <ShieldCheck size={16} className="inline mr-1" />
                 Доступ подтверждён на 15 минут.
                 {mcpStatus.transportReady
-                  ? ' Реальный счёт открывается в режиме «Реальный» на экране портфеля — только просмотр. Торговые вызовы через MCP не реализованы.'
+                  ? ' Реальный счёт открывается в режиме «Реальный» в портфеле, дашборде и рынке — только просмотр. Торговые вызовы через MCP не реализованы.'
                   : ' Транспорт MCP ещё не подключён на сервере.'}
               </div>
             ) : (
@@ -190,7 +280,7 @@ export default function SettingsPage({ userData }) {
               <>
                 <button
                   type="button"
-                  onClick={() => { setMcpOpen(false); navigate('/real-account'); }}
+                  onClick={() => { setMcpOpen(false); setAccountMode('real'); navigate('/portfolio'); }}
                   className="w-full bg-yellow-400 text-black font-bold py-3 rounded-xl hover:bg-yellow-500 transition-colors flex items-center justify-center gap-1.5"
                 >
                   Открыть реальный счёт <ChevronRight size={17} />

@@ -13,7 +13,8 @@
 - **Сервер (`server/*`)** — разбит по ответственности; точка входа тонкая.
 - Ключи API (DeepSeek, T-Invest) **только на сервере**; фронт токенов не видит.
 
-Текущее состояние и план работ — [`docs/plan-next.md`](docs/plan-next.md).
+Текущее состояние продукта — [`docs/product-status.md`](docs/product-status.md),
+план работ — [`docs/plan-next.md`](docs/plan-next.md).
 
 ## Что нового (29 ноября 2026)
 
@@ -62,10 +63,10 @@
   `sandbox_payins`. Резерв фиксируется до HTTP-вызова брокера, поэтому успешный payin
   не может «потеряться» при откате транзакции. Денежная ручка под общим `moneyLimiter`.
 - **Реальный счёт T-Invest — read-only.** В настройках вводится код доступа
-  (`MCP_ACCESS_CODE`, не T-Bank ID), сервер выдаёт httpOnly-cookie на 15 минут. Страница
-  `/real-account` и `/api/real/*` читают настоящий счёт через T-Invest REST, но не имеют
+  (`MCP_ACCESS_CODE`, не T-Bank ID), сервер выдаёт httpOnly-cookie на 15 минут. Контур
+  `/api/real/*` (экран «Реальный» в `/portfolio`) читает настоящий счёт через T-Invest REST, но не имеет
   ручек на заявки/пополнения/выводы. `/api/mcp` (торговые вызовы) по-прежнему отвечает
-  `501 MCP_TRANSPORT_NOT_CONFIGURED`. Ложный `accountMode='real'` невозможен.
+  `501 MCP_TRANSPORT_NOT_CONFIGURED`. Ложный серверный `accountMode='real'` невозможен.
 - **Доходность от пополнений.** В `user_state` появился `depositedTotal` (стартовый капитал
   + все `/api/deposit`, включая бонус за первый урок). `profitability = realizedPnl / depositedTotal`,
   поэтому после продажи всех позиций (`investedTotal = 0`) метрика не обнуляется.
@@ -103,8 +104,9 @@
   «широком» токене. Токен брокера живёт только в серверном ENV.
 - **Ничего не смешивается.** Реальный контур не читает и не пишет `user_state`
   (игровой портфель), не вызывает `SandboxService` и не пересекается с
-  `/api/invest/*`. Новая страница `/real-account` показывает только данные
-  брокера и честные состояния «не настроено / нет доступа / нет счетов».
+  `/api/invest/*`. Экран «Реальный» (сейчас часть `/portfolio`, `/real-account` —
+  alias) показывает только данные брокера и честные состояния
+  «не настроено / нет доступа / нет счетов».
 - **Пилот ограничивается ENV.** `MCP_ACCOUNT_ID` оставляет один счёт,
   `MCP_ALLOWED_USERS` — список логинов, `MCP_READ_ONLY=0` — аварийный
   выключатель. Доступ — тот же код `MCP_ACCESS_CODE`, что и у MCP; cookie
@@ -115,6 +117,29 @@
   без выдуманных нулей. Доля позиции считается от стоимости всего портфеля,
   включая свободные деньги.
 - Подробности, переменные Vercel и таблица ошибок — [`docs/real-account.md`](docs/real-account.md).
+
+## Что нового (2 декабря 2026)
+
+- **Единый режим «Песочница / Реальный».** Переключатель в настройках сохраняется
+  в Zustand/IndexedDB и меняет основные экраны: Dashboard, Market, Portfolio и
+  Tournament. Реальный режим — read-only: данные брокера, без кнопок покупки,
+  продажи и пополнения. Это выбор экрана, а не право на торговлю — серверные
+  ручки `/api/real/*` по-прежнему только читают.
+- **Реальные экраны.** `RealDashboard` показывает сводку, позиции и операции;
+  `Market` оставляет настоящие котировки, но блокирует сделки и использует
+  реальные позиции для фильтра «Мои активы»; `Portfolio` переиспользует
+  `RealAccount`; `Tournament` в реальном режиме показывает дневную доходность
+  собственного портфеля и объясняет, почему рейтинг друзей остаётся в песочнице.
+- **Турнир стал серверным.** `/api/tournament` хранит друзей по логинам
+  зарегистрированных пользователей и считает лидерборд по их виртуальным
+  портфелям и живым котировкам. Без БД остаётся локальный fallback, поэтому
+  турнир не ломает dev-режим. Реальные деньги и заявки в турнире не участвуют.
+- **Отдельной страницы реального счёта больше нет.** `/real-account` оставлен
+  как alias: он включает реальный режим и открывает общий `/portfolio`.
+  Переключение — в настройках; в навигации отдельного пункта нет.
+- **Проверки.** `npm test` — 89 pass / 3 skip (92 всего), с `RUN_DB_TESTS=1` —
+  92/92; `npm run lint` и `npm run build` — чисто. Актуальный статус продукта —
+  [`docs/product-status.md`](docs/product-status.md).
 
 ---
 
@@ -160,6 +185,8 @@
 |---|---|
 | `POST /api/auth/register` / `login` / `logout` | сессия в httpOnly-cookie; пароль — не в открытом виде (хэш) |
 | `GET /api/me` | текущий профиль: `state` + `economy` (портфель всегда нормализован). Клиент применяет снимок (`applyServerState`), поэтому главы/экзамен восстанавливаются из БД, а не из кэша браузера |
+| `GET /api/tournament` | серверный лидерборд дружеского вызова: текущий пользователь + добавленные по логину пользователи, дневная доходность их виртуальных портфелей по живым котировкам. Возвращает `{ source, updatedAt, friends, leaderboard }`; без БД/сессии → `503`/`401`, клиент уходит в локальный fallback |
+| `POST /api/tournament/friends` / `DELETE /api/tournament/friends` | добавить/удалить друга по логину (`{ username }`); логин проверяется по `users`, себя добавить нельзя (`400 BAD_FRIEND`), неизвестный логин → `404 USER_NOT_FOUND`. Список хранится в `friendInvites` текущего `user_state`; ответ — новый лидерборд |
 | `PUT /api/state` | только «косметика» (имя/био/сжатый аватар, цель, главы, настройки, друзья); `examPassed`, `accountMode`, `cardMask`, `tournamentBestPlace` и экономические поля → `403 FORBIDDEN_FIELD` |
 | `POST /api/exam/submit` | `{ answers: number[] }` → сервер сверяет с `src/data/exam.js`; при 6/6 пишет `examPassed: true` в `user_state`. Без серверного флага `/api/trade` и `/api/invest/order` отвечают `403 EXAM_REQUIRED` |
 | `POST /api/trade` (алиасы `/api/trade/buy`, `/api/trade/sell`) | `{ ticker, qty, side?, clientOrderId? }` → цена из котировки MOEX, проверка экзамена/баланса/остатка, запись в транзакции, ответ содержит `economy`: `400 BAD_QTY`/`INSUFFICIENT_FUNDS`/`NOT_ENOUGH_SHARES`, `403 EXAM_REQUIRED`, `409 NO_PRICE`/`PORTFOLIO_FULL`/`CLIENT_ORDER_CONFLICT`. Продажа исполняется по `sellExecutionPrice` — расходы 0,3% уже внутри цены, отдельного поля комиссии нет. Повтор с тем же `clientOrderId` и тем же телом не исполняется второй раз (`replayed: true`); другое тело → `409` |
@@ -191,15 +218,18 @@
 ### pages/ — экраны (тонкий рендер)
 | Файл | Что делает |
 |------|------------|
-| `Dashboard.jsx` | Главная: баланс, стоимость портфеля, цель, мини-список из 3 бумаг (клик → `/asset/:ticker`, справа стоимость позиции; остальные — через «Ещё» → `/portfolio`), кнопка «Пополнить» (`DepositModal`), вход в чат и историю. |
-| `Market.jsx` | Каталог акций: поиск, фильтры, ленивая подгрузка. Логика — в `hooks/useMarket.js`. Риск — `components/ui/RiskPill`. Статус сессии — `GET /api/market/status`, не «Онлайн». |
-| `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Таймфреймы: день/неделя — часовые свечи, месяц — дневные, год — недельные. Все блоки и торговля открываются только после сдачи экзамена (`examPassed`), главы больше не являются ключами. |
-| `Portfolio.jsx` | Портфель: агрегированные позиции (`aggregateHoldings`), живые цены (`useQuotes`), стоимость и изменение. |
-| `RealAccount.jsx` | Реальный счёт T-Invest (read-only): статус контура, выбор счёта, сводка, позиции и операции. Не читает `userData` и не вызывает торговые ручки; без ENV показывает честное «не подключён». |
+| `Dashboard.jsx` | Главная: в песочнице — баланс, стоимость портфеля, цель, мини-список из 3 бумаг (клик → `/asset/:ticker`, справа стоимость позиции; остальные — через «Ещё» → `/portfolio`), кнопка «Пополнить» (`DepositModal`), вход в чат и историю. В реальном режиме рендерит `RealDashboard` (read-only). |
+| `RealDashboard.jsx` | Главная реального счёта: сводка брокера, свободные деньги, позиции, последние операции, переключатель режима и обновление. Без пополнений, целей и сделок. |
+| `Market.jsx` | Каталог акций: поиск, фильтры, ленивая подгрузка. Логика — в `hooks/useMarket.js`. Риск — `components/ui/RiskPill`. Статус сессии — `GET /api/market/status`, не «Онлайн». В реальном режиме показывает настоящие котировки, берёт «Мои активы» из реального портфеля и блокирует сделки. |
+| `AssetDetail.jsx` | Карточка бумаги: котировка, «О компании», свечной график (`CandleChart` объявлен в этом же файле и создаётся один раз), блоки с замками и `StockExam`. Таймфреймы: день/неделя — часовые свечи, месяц — дневные, год — недельные. В песочнице блоки и торговля открываются после экзамена (`examPassed`); в реальном режиме карточка читается без экзамена, но кнопок покупки/продажи нет. |
+| `Portfolio.jsx` | Портфель: в песочнице — агрегированные позиции (`aggregateHoldings`), живые цены (`useQuotes`), стоимость и изменение; в реальном режиме рендерит `RealAccount`. |
+| `RealAccount.jsx` | Реальный счёт T-Invest (read-only): статус контура, выбор счёта, сводка, позиции и операции. Общий экран для режима «Реальный» в `/portfolio`; не читает `userData` и не вызывает торговые ручки; без ENV показывает честное «не подключён». |
 | `Story.jsx` | «Хроники»: главы, квизы, озвучка и авточтение. Озвучка — `hooks/useSpeech.js`. Защита от петли автоплеера через `spokenStepRef`. Deep-link `/story?chapter=N` открывает урок из разбора ошибок экзамена; после ответа на квиз лишней кнопки «Завершить главу» нет. |
 | `Profile.jsx` | Профиль: карточка с редактированием имени/био и аватаром (`AvatarEditor`), уровень/XP, вкладки «Обзор / История / Достижения». В обзоре — доходность (`aggregateHoldings` + `useQuotes`, реализованный и нереализованный результат), быстрые действия, цель и компактные достижения; история — встроенный `TradeHistoryPage`. |
-| `SettingsPage.jsx` | Настройки: демо-счёт (Sandbox), доступ к MCP по коду из ENV, аналитика, выход. Код не попадает в бандл; реальные заявки не отправляются ни при каких условиях — контур `RealAccount` только читает. |
-| `Tournament.jsx` | «Дружеский вызов»: лидерборд по реальным котировкам, инвайт-код (хеш имени + случайность). |
+| `SettingsPage.jsx` | Настройки: режим «Песочница / Реальный», доступ к MCP по коду из ENV, аналитика, выход. Реальный режим включается только после проверки контура и кода; код не попадает в бандл; реальные заявки не отправляются ни при каких условиях — контур только читает. |
+| `Tournament.jsx` | Точка входа «Дружеского вызова»: в песочнице — `SandboxTournament`, в реальном режиме — `RealTournament`. |
+| `SandboxTournament.jsx` | Серверный лидерборд по логинам зарегистрированных пользователей и виртуальным портфелям (`/api/tournament`), добавление/удаление друзей, локальный fallback без БД. |
+| `RealTournament.jsx` | Read-only экран для реального режима: дневная доходность собственного портфеля и объяснение, почему рейтинг друзей остаётся в песочнице. |
 | `Wardrobe.jsx` | Гардероб нарядов маскота: превью, разблокировка, надевание. |
 | `Onboarding.jsx` | Первый запуск: имя + цель. |
 | `Auth.jsx` | Вход/регистрация (httpOnly-cookie). После успеха вызывает `onAuthed` → `App` заново тянет `/api/me`, чтобы прогресс пришёл из БД. |
@@ -211,12 +241,14 @@
 | `useMarket.js` | Загрузка рынка: справочник акций, чанковая загрузка цен, `IntersectionObserver`, стейты `pricesMap/allTickers/visibleCount`, фильтрация+поиск. Возвращает `displayStocks, …`. |
 | `useSpeech.js` | Web Speech API: `{ speak, stop, isSpeaking, supported }`. Токен гасит устаревшие `onend` (защита от «озвучил→перерисовал→озвучил»). |
 | `useQuotes.js` | Живые котировки с кэшем в сторе: `{ quotes, byTicker, loading, error, refresh }`. Пустой список тикеров → запросов нет. |
+| `useRealAccount.js` | Общая загрузка реального счёта (read-only): статус, счета, портфель, операции, выбор счёта, `reload`, плоский `stocks` для фильтров. Не ходит в API, если режим песочницы. |
+| `useAccountMode.js` | Глобальный режим `sandbox / real` из Zustand: `{ mode, isReal, setMode }`. |
 
 ### components/ — переиспользуемые UI
 | Файл | Что делает |
 |------|------------|
-| `Layout.jsx` | Каркас: сайдбар (ПК) + нижняя навигация (моб., `z-50`). Контент в `.page-container` не перекрывается панелью. Пункт «Реальный счёт» ведёт на `/real-account`. |
-| `real/RealAccountBadge.jsx`, `real/RealAccountNotice.jsx`, `real/RealAccountSummary.jsx`, `real/RealPositionsList.jsx`, `real/RealOperationsList.jsx`, `real/format.js` | UI реального контура: плашка `Real · read-only`, состояния «не настроено / нет доступа / нет счетов», сводка, позиции и операции, форматирование валюты. Без кнопок торговли. |
+| `Layout.jsx` | Каркас: сайдбар (ПК) + нижняя навигация (моб., `z-50`). Контент в `.page-container` не перекрывается панелью. Отдельного пункта «Реальный счёт» нет: режим выбирается в настройках, а `/real-account` — alias на `/portfolio`. |
+| `real/RealAccountBadge.jsx`, `real/RealAccountNotice.jsx`, `real/RealAccountGate.jsx`, `real/RealAccountSummary.jsx`, `real/RealPositionsList.jsx`, `real/RealOperationsList.jsx`, `real/format.js` | UI реального контура: плашка `Real · read-only`, единые состояния «не настроено / нет доступа / ошибка / нет счетов», сводка, позиции и операции, форматирование валюты. Без кнопок торговли. |
 | `ChatModal.jsx` | Модалка чата — **только рендер** (логика в `useChat`). Пузыри, Markdown, карточки бумаг, заявки `OrderCard`. |
 | `Markdown.jsx` | Безопасный мини-Markdown (**жирный**, *курсив*, `код`, списки). Без `dangerouslySetInnerHTML`. |
 | `DepositModal.jsx` | Пополнение песочницы: табы «Бонус за урок»/«Своя сумма», дневной лимит и статус бонуса — с сервера (`GET /api/deposit/limit`). Приветственный бонус 1 000 ₽ за первый урок одноразовый: кнопка блокируется после получения, повторный запрос защищён `actionRef`. |
@@ -243,11 +275,12 @@
 | `data/exam.js` | `STOCK_EXAM` (6 вопросов с `lesson` и `explanation`) и `EXAM_PASS_SCORE` для экзамена в карточке бумаги. Инварианты проверяет `server/tests/exam.test.mjs`. |
 | `data/achievements.js` | `createAchievementStats`, `ACHIEVEMENTS` (10 штук с прогрессом), `evaluateAchievements`, `LEVELS`/`getLevelInfo` — достижения и уровень из реального прогресса. |
 | `data/marketFilters.js` | Пресеты фильтров рынка (цены/изменение) — используются `useMarket`. |
-| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `updateProfile` (имя ≤ 40, био ≤ 240, аватар), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
+| `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, глобальный `accountMode` (`sandbox / real`), тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `updateProfile` (имя ≤ 40, био ≤ 240, аватар), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
 | `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `getTrades` (пагинация `beforeId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
 | `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval }`) и бренда бумаги. Кэш котировок живёт в сторе, а не в модуле. |
 | `api/realAccount.js` | Клиент `/api/real/*`: `getRealStatus`, `getRealAccounts`, `getRealPortfolio`, `getRealOperations`. Только GET, токен брокера сюда не попадает. |
+| `api/tournament.js` | Клиент серверного турнира: `getTournament`, `addTournamentFriend`, `removeTournamentFriend`. Логин друга проверяется на сервере. |
 | `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `prepareBrokerOrder` (только готовит заявку), `confirmPreparedOrder` (подтверждает уже созданную), `tradeByTicker` (для обратной совместимости; `qty` — штуки, `lots` — лоты), `fetchQuotes`, `fetchRisk`, `fetchShares`, `fetchDepositLimit`, `requestDeposit`. Ошибки несут `code`/`message` с сервера (например, `LOT_TOO_SMALL`/`LOT_NOT_MULTIPLE`). |
 | `utils/portfolio.js` | Единственное место, где считается «сколько у меня бумаг»: `holdingQty`, `aggregateHoldings` (сливает дубли, средняя цена), `portfolioInvested`. Старые строки без `qty` = 1 шт. |
 | `utils/trade.js` | `sellExecutionPrice` — та же формула, что на сервере: цена продажи с уже включёнными расходами 0,3%; совпадение проверяет `trade.test.mjs`. |

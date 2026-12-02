@@ -16,7 +16,7 @@ const nextMsgId = () => `${Date.now()}-${__msgSeq++}`;
 
 const WANTS_STOCKS_RE = /куп|рубл|акци|вложить|лот/i;
 
-export function useChat({ userData, executeTrade, onTrade, trackEvent, open = true }) {
+export function useChat({ userData, executeTrade, onTrade, readOnly = false, trackEvent, open = true }) {
   // Единая точка сделки — App.tradeAction, который ходит в серверный /api/trade.
   // executeTrade оставлен для обратной совместимости (только покупка).
   const runTrade = onTrade || ((stock, qty = 1, side = 'buy') =>
@@ -129,6 +129,10 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
   // --- Ручная покупка из карточки (confirm) ---
   // Количество приходит из карточки; баланс проверяет сервер, не клиент.
   const confirmTrade = async (qty = null) => {
+    if (readOnly) {
+      pushAiText('В реальном режиме сделки через T-Start отключены. Переключись в песочницу, чтобы потренироваться.');
+      return;
+    }
     const stock = selectedStock;
     if (!stock) return;
     // Один лот — минимальная брокерская заявка. Некратное лоту количество
@@ -181,6 +185,10 @@ export function useChat({ userData, executeTrade, onTrade, trackEvent, open = tr
 
   // --- Подтверждение заявки из metadata (без требования регистрации) ---
   const confirmOrder = async (order) => {
+    if (readOnly) {
+      pushAiText('В реальном режиме заявки через T-Start не отправляются. Это read-only контур.');
+      return;
+    }
     if (!order?.id) return;
     // Двойной клик не должен повторять ни игровую, ни брокерскую операцию.
     if (confirmingRef.current.has(order.id)) return;

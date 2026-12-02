@@ -1,10 +1,13 @@
-import { useState } from 'react';
-import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles, Landmark, ShieldCheck } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
 import { useMarket } from '../hooks/useMarket';
 import { useMarketStatus } from '../hooks/useMarketStatus';
+import { useAccountMode } from '../hooks/useAccountMode';
+import { useRealAccount } from '../hooks/useRealAccount';
 import AssetDetail from './AssetDetail';
 import { SECTORS, hintFor } from '../data/marketFilters';
 
@@ -22,12 +25,18 @@ const EDU = [
 ];
 
 export default function Market({ onOpenChat, trackEvent, userData, activeOutfit }) {
+  const { isReal } = useAccountMode();
+  const real = useRealAccount({ enabled: isReal, includeOperations: false });
+  const myTickers = useMemo(
+    () => (isReal ? real.stocks.map((s) => s.ticker) : null),
+    [isReal, real.stocks],
+  );
   const {
     setPreset, preset, priceMax, setPriceMax, onlyRu, setOnlyRu, sector, setSector,
     query, setQuery,
     displayStocks, loading, refreshing, busy, error, allTickers,
     observerTarget,
-  } = useMarket({ userData });
+  } = useMarket({ userData, myTickers });
   const { status: marketStatus } = useMarketStatus();
 
   const marketOpen = marketStatus?.open;
@@ -67,6 +76,22 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           </div>
         </div>
       </header>
+
+      {/* Реальный режим: тот же рынок T-Invest, но торговля через T-Start выключена. */}
+      {isReal && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-2">
+            <Landmark size={16} className="shrink-0" />
+            <span>
+              <strong>Реальный режим.</strong> Котировки и рынок — настоящие, но покупка и продажа через T-Start недоступны.
+              {real.portfolio ? ` В реальном портфеле: ${real.positions.length} поз.` : ''}
+            </span>
+          </span>
+          <Link to="/portfolio" className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700">
+            <ShieldCheck size={14} /> Открыть реальный портфель
+          </Link>
+        </div>
+      )}
 
       {/* Дисклеймер */}
       <div className="flex items-start gap-2 p-3 rounded-xl mb-6 bg-gray-50 dark:bg-[#1a1a1a] text-gray-500 text-[11px] border border-gray-100 dark:border-gray-800">
