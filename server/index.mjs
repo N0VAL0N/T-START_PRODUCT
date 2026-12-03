@@ -150,8 +150,31 @@ async function requireRealAccess(req, res) {
   return auth.user;
 }
 
+// CORS по умолчанию выключен: фронт ходит на тот же origin через Vite-proxy
+// или статику этого же сервера. Открытый `*` на cookie-ручках не нужен и
+// позволяет читать ответы с чужих сайтов, поэтому origin задаётся явно в ENV.
+const CORS_ORIGIN = String(process.env.CORS_ORIGIN || '').trim();
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+};
+
+function corsHeaders() {
+  if (!CORS_ORIGIN || CORS_ORIGIN === '*') return {};
+  return {
+    'Access-Control-Allow-Origin': CORS_ORIGIN,
+    'Access-Control-Allow-Credentials': 'true',
+    Vary: 'Origin',
+  };
+}
+
 function send(res, status, obj, extraHeaders = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...extraHeaders });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...SECURITY_HEADERS,
+    ...corsHeaders(),
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(obj));
 }
 
@@ -224,7 +247,17 @@ async function handler(req, res) {
   const url = new URL(req.url, `http://localhost:${config.PORT}`);
   const path = url.pathname;
   if (req.method === 'OPTIONS') {
-    return send(res, 204, {}, path.startsWith('/api/real/') ? NO_STORE : {});
+    const preflight = CORS_ORIGIN && CORS_ORIGIN !== '*'
+      ? {
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '600',
+      }
+      : {};
+    return send(res, 204, {}, {
+      ...preflight,
+      ...(path.startsWith('/api/real/') ? NO_STORE : {}),
+    });
   }
 
   try {
@@ -334,9 +367,9 @@ async function handler(req, res) {
       const r = await accounts.register({ username: body.username, password: body.password });
       if (r.setSession) {
         const cookie = buildSessionCookie(accounts.issueToken(r.setSession), { secure: IS_SECURE });
-        return send(res, r.status, r.body, { 'Set-Cookie': cookie });
+        return send(res, r.status, r.body, { 'Set-Cookie': cookie, ...NO_STORE });
       }
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     if (path === '/api/auth/login' && req.method === 'POST') {
@@ -348,21 +381,21 @@ async function handler(req, res) {
         // Успешный вход обнуляет счётчик неудач этого IP.
         authLimiter.reset(`login:${ip}`);
         const cookie = buildSessionCookie(accounts.issueToken(r.setSession), { secure: IS_SECURE });
-        return send(res, r.status, r.body, { 'Set-Cookie': cookie });
+        return send(res, r.status, r.body, { 'Set-Cookie': cookie, ...NO_STORE });
       }
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     if (path === '/api/auth/logout' && req.method === 'POST') {
       // Увеличиваем token_version: украденная до выхода cookie больше не проходит.
       await accounts.logout(req);
       const cookie = buildClearCookie({ secure: IS_SECURE });
-      return send(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+      return send(res, 200, { ok: true }, { 'Set-Cookie': cookie, ...NO_STORE });
     }
 
     if (path === '/api/me' && req.method === 'GET') {
       const r = await accounts.getMe(req);
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // ---------- Дружеский вызов (серверный лидерборд) ----------
@@ -397,14 +430,14 @@ async function handler(req, res) {
     if (path === '/api/state' && req.method === 'PUT') {
       const body = await readBody(req);
       const r = await accounts.updateState(req, body);
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // Сдача экзамена: ответы проверяет сервер, клиент не может «нарисовать» флаг.
     if (path === '/api/exam/submit' && req.method === 'POST') {
       const body = await readBody(req);
       const r = await accounts.submitExam(req, body?.answers);
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // ---------- Сделки: единственный путь изменения денег на сервере ----------
@@ -416,7 +449,7 @@ async function handler(req, res) {
       const r = await accounts.applyTrade(req, {
         ticker: body?.ticker, qty: body?.qty, side, clientOrderId: body?.clientOrderId,
       });
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // История сделок для профиля: сервер отдаёт только операции текущего пользователя.
@@ -425,7 +458,7 @@ async function handler(req, res) {
         limit: url.searchParams.get('limit'),
         beforeId: url.searchParams.get('beforeId'),
       });
-      return send(res, r.status, r.body);
+      return send(res, r.status, r.body, NO_STORE);
     }
 
     // /api/invest/open — старый путь, который уже вызывает клиент (services/invest.js).
