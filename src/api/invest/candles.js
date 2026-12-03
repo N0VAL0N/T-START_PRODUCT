@@ -28,11 +28,12 @@ export function candleRequest(timeframe = 'month', now = new Date()) {
 
 /**
  * Получить свечи для графика.
- * @param {string} ticker - Тикер (SBER)
+ * @param {string} ticker - Тикер (SBER, TCNY, TGLD@)
  * @param {string} timeframe - 'day' | 'week' | 'month' | 'year'
- * @returns {Promise<{ candles: Array, interval: string, timeframe: string }>}
+ * @param {string} [instrumentId] - UID/FIGI из реального портфеля: для ETF надёжнее тикера
+ * @returns {Promise<{ candles: Array, interval: string, timeframe: string, source?: string }>}
  */
-export async function fetchCandles(ticker, timeframe = 'month') {
+export async function fetchCandles(ticker, timeframe = 'month', instrumentId = '') {
   const request = candleRequest(timeframe);
   const params = new URLSearchParams({
     ticker: String(ticker || '').toUpperCase(),
@@ -40,6 +41,7 @@ export async function fetchCandles(ticker, timeframe = 'month') {
     to: request.to,
     interval: request.interval,
   });
+  if (instrumentId) params.set('instrumentId', String(instrumentId));
 
   const res = await fetch(`/api/invest/candles?${params.toString()}`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to fetch candles');
@@ -51,5 +53,6 @@ export async function fetchCandles(ticker, timeframe = 'month') {
     timeframe: request.timeframe,
     label: request.label,
     hint: request.hint,
+    source: data.source || null,
   };
 }

@@ -10,7 +10,7 @@ import { createOrders } from './orders.mjs';
 import { createDeposit } from './deposit.mjs';
 import { createStatic } from './static.mjs';
 import { sanitizeHistory, fromQ } from './utils.mjs';
-import { sanitizeTicker, sanitizeLots, sanitizeShares, sanitizeDirection } from './validators.mjs';
+import { sanitizeTicker, sanitizeLots, sanitizeShares, sanitizeDirection, sanitizeInstrumentTicker, sanitizeInstrumentId } from './validators.mjs';
 import { initDb, isDbAvailable } from './db.mjs';
 import { createDbOrderStore, createMemoryOrderStore } from './orderStore.mjs';
 import { createAccounts } from './accounts.mjs';
@@ -512,23 +512,23 @@ async function handler(req, res) {
       const param = url.searchParams.get('tickers');
       let tickers = [];
       if (param) {
-        tickers = param.split(',').map(t => t.trim().toUpperCase()).filter(t => /^[A-Z]{1,10}$/.test(t)).slice(0, 24);
+        tickers = param.split(',').map(t => t.trim().toUpperCase()).filter(t => /^[A-Z0-9@._-]{1,32}$/.test(t)).slice(0, 24);
       } else {
         const all = await invest.getAllShares();
         tickers = all.slice(0, 24).map(s => s.ticker);
       }
       const quotes = await Promise.all(tickers.map(async (t) => {
         try { return await invest.getQuote(t); }
-        catch { return { ticker: t, name: t, price: null, priceExact: null, change: null, riskLevel: null, riskNote: 'нет данных' }; }
+        catch { return { ticker: t, name: t, price: null, priceExact: null, change: null, riskLevel: null, riskNote: 'нет данных', marketSource: invest.marketSource }; }
       }));
-      return send(res, 200, { quotes });
+      return send(res, 200, { quotes, source: invest.marketSource });
     }
 
     // Риск отдельно от цены: 90 дней свечей на тикер не должны блокировать каталог.
     if (path === '/api/risk' || path === '/api/invest/risk') {
       const param = url.searchParams.get('tickers') || '';
       const tickers = param.split(',').map(t => t.trim().toUpperCase())
-        .filter(t => /^[A-Z]{1,10}$/.test(t)).slice(0, 12);
+        .filter(t => /^[A-Z0-9@._-]{1,32}$/.test(t)).slice(0, 12);
       const risks = await Promise.all(tickers.map(async (ticker) => {
         try {
           return { ticker, ...(await invest.getRisk(ticker)) };
@@ -745,12 +745,32 @@ async function handler(req, res) {
 
     // Эндпоинт для свечей
     if (path === '/api/invest/candles') {
-      const ticker = url.searchParams.get('ticker');
+      let ticker = null;
+      let instrumentId = null;
+      try {
+        const rawTicker = url.searchParams.get('ticker');
+        const rawInstrumentId = url.searchParams.get('instrumentId');
+        if (rawTicker) ticker = sanitizeInstrumentTicker(rawTicker);
+        if (rawInstrumentId) instrumentId = sanitizeInstrumentId(rawInstrumentId);
+      } catch (e) {
+        return send(res, 400, { error: e.message, message: 'Некорректный тикер или instrumentId.' });
+      }
+      if (!ticker && !instrumentId) {
+        return send(res, 400, { error: 'BAD_TICKER', message: 'Нужен ticker или instrumentId.' });
+      }
       const from = url.searchParams.get('from');
       const to = url.searchParams.get('to');
       const interval = url.searchParams.get('interval') || 'CANDLE_INTERVAL_DAY';
-      const candles = await invest.getCandles(ticker, from, to, interval);
-      return send(res, 200, { candles });
+      try {
+        const candles = await invest.getCandles(ticker, from, to, interval, instrumentId);
+        return send(res, 200, { candles, source: invest.marketSource });
+      } catch (e) {
+        // Пустой период — это не 500: брокеру могли не понравиться даты.
+        const status = e.message === 'INSTRUMENT_NOT_FOUND' ? 404
+          : e.message === 'BAD_CANDLE_PERIOD' ? 400
+            : 502;
+        return send(res, status, { error: e.message, message: 'Не удалось получить свечи T-Invest.' });
+      }
     }
 
     // Эндпоинт для бренда
@@ -784,6 +804,7 @@ if (isDirectRun) {
     console.log(`T-Start backend on port ${config.PORT}`);
     console.log(`  AI ready:     ${!!config.AI_KEY}`);
     console.log(`  Invest ready: ${!!config.INVEST_TOKEN}`);
+    console.log(`  Market data:  ${invest.marketSource} (${(() => { try { return new URL(config.MARKET_URL).host; } catch { return 'invalid URL'; } })()})`);
   });
 }
 

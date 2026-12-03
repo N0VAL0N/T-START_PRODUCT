@@ -153,6 +153,10 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
     () => (realPosition ? Number(realPosition.quantity) || 0 : 0),
     [realPosition],
   );
+  // Денежная позиция (рубли/валюта) — не бумага: у неё нет свечей. Показываем
+  // это явно, а не «нет данных за период» после 404 от T-Invest.
+  const chartDisabled = isReal && realPosition?.instrumentType === 'currency';
+  const realInstrumentId = isReal ? (realPosition?.instrumentUid || realPosition?.figi || '') : '';
   const ownedQty = isReal ? realQty : holdingQty(userData?.portfolioStocks, ticker);
 
   // Если по реальной бумаге нет котировки в формате MOEX (например, фонд или
@@ -206,7 +210,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const [pendingTimeframe, setPendingTimeframe] = useState(chartUnlocked ? 'month' : null);
   const [timeframe, setTimeframe] = useState('month');
   const [examOpen, setExamOpen] = useState(false);
-  const candlesLoading = pendingTimeframe !== null;
+  const candlesLoading = pendingTimeframe !== null && !chartDisabled;
 
   // 1. Котировка: один раз на тикер. Кладём в общий кэш, чтобы /buy открывался мгновенно.
   useEffect(() => {
@@ -249,14 +253,14 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   // 3. Свечи: смена таймфрейма грузит только график. Старые свечи остаются
   //    на экране (с полупрозрачной подложкой), страница не «перезагружается».
   useEffect(() => {
-    if (!chartUnlocked) return undefined;
+    if (!chartUnlocked || chartDisabled) return undefined;
     let alive = true;
-    fetchCandles(ticker, timeframe)
+    fetchCandles(ticker, timeframe, realInstrumentId)
       .then((res) => {
         if (!alive) return;
         setCandles(res.candles);
         setCandleInterval(res.interval);
-        setCandleMeta({ timeframe: res.timeframe, label: res.label, hint: res.hint, count: res.candles.length });
+        setCandleMeta({ timeframe: res.timeframe, label: res.label, hint: res.hint, count: res.candles.length, source: res.source });
       })
       .catch(() => {
         if (!alive) return;
@@ -265,7 +269,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
       })
       .finally(() => { if (alive) setPendingTimeframe(null); });
     return () => { alive = false; };
-  }, [ticker, chartUnlocked, timeframe]);
+  }, [ticker, chartUnlocked, timeframe, chartDisabled, realInstrumentId]);
 
   // Смена таймфрейма — обычный обработчик: индикатор загрузки включается сразу,
   // а страница остаётся на месте (никакого полноэкранного спиннера).
@@ -391,11 +395,13 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
             </div>
             <div className="relative bg-white dark:bg-[#1e1e1e] rounded-2xl border border-gray-100 dark:border-gray-800 p-4">
               <div className={`transition-opacity duration-300 ${candlesLoading ? 'opacity-40' : 'opacity-100'}`}>
-                {candles && candles.length > 0 ? (
+                {candles && candles.length > 0 && !chartDisabled ? (
                   <CandleChart data={candles} interval={candleInterval} />
                 ) : (
                   <div className="flex items-center justify-center text-gray-400 text-sm" style={{ height: 220 }}>
-                    {candlesLoading ? 'Загружаем свечи…' : candleError || 'Нет данных за этот период'}
+                    {chartDisabled
+                      ? 'Для денежной позиции график не строится'
+                      : candlesLoading ? 'Загружаем свечи…' : candleError || 'Нет данных за этот период'}
                   </div>
                 )}
               </div>
@@ -489,9 +495,15 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           </div>
         )}
 
+        {isReal && viewStock?.marketSource === 'sandbox' ? (
+          <div className="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            Рыночные данные пришли из песочницы T-Invest: на сервере не задан реальный токен
+            (<code>MCP_TOKEN</code> или <code>TINVEST_MARKET_TOKEN</code>). Цены и график могут быть неактуальными.
+          </div>
+        ) : null}
         <p className="text-[10px] text-gray-400 text-center mt-3">
           {isReal
-            ? 'Котировки T-Invest API. Реальный счёт — только просмотр. Не является ИИР.'
+            ? `Котировки T-Invest API${viewStock?.marketSource === 'real' ? ' (реальный рынок)' : ''}. Реальный счёт — только просмотр. Не является ИИР.`
             : 'Котировки T-Invest API. Сделки — в тестовой песочнице. Не является ИИР.'}
         </p>
       </div>

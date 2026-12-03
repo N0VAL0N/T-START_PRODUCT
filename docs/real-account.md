@@ -41,7 +41,22 @@ InstrumentsService/GetInstrumentBy
 | `MCP_ACCOUNT_ID` | рекомендуется | Ограничить пилот одним счётом. Пусто — доступны все счета токена. |
 | `MCP_ALLOWED_USERS` | рекомендуется | Allowlist логинов через запятую: `alice,bob`. Пусто — любой пользователь с кодом. |
 | `MCP_APP_NAME` | нет | Значение `x-app-name` для T-Invest. По умолчанию `T-Start`. |
+| `TINVEST_MARKET_URL` | нет | Отдельный шлюз для `MarketDataService`/`InstrumentsService`. Если не задан, используется `MCP_URL`, затем sandbox URL. |
+| `TINVEST_MARKET_TOKEN` | нет | Отдельный read-only токен для рыночных данных. Если не задан, используется `MCP_TOKEN`, затем `TINVEST_TOKEN`. |
 | `TSTART_MCP_COOKIE_SECURE` | локально | `0` — отключить `Secure` у cookie доступа на localhost по http. На Vercel не задавать. |
+
+Котировки, свечи, расписание торгов и справочники бумаг идут **не в песочницу**,
+а в боевой контур: сначала `TINVEST_MARKET_URL/TOKEN`, затем `MCP_URL/TOKEN`.
+`SandboxService` (счёт, заявки, пополнение) остаётся на `TINVEST_SANDBOX_URL` и
+`TINVEST_TOKEN`. Поэтому read-only токен реального счёта должен иметь доступ к
+`MarketDataService` и `InstrumentsService`. Если реального токена нет, сервер
+честно отдаёт `marketSource: 'sandbox'`, а карточка показывает предупреждение.
+
+Для ETF (`TCNY`, `TPAY`, `TGLD@`) справочник акций не подходит: `ShareBy`
+отвечает 404. Сервер ищет их через `InstrumentsService/Etfs`, а карточка
+реальной позиции дополнительно передаёт `instrumentId` (UID), чтобы свечи
+открывались даже для нестандартного тикера. Денежные позиции (например,
+`RUB000UTSTOM`) график не строят.
 
 Cookie доступа `tstart_mcp` имеет `Path=/api` (а не `/api/mcp`), чтобы тот же
 код работал и для `/api/real/*`. Она `HttpOnly`, `SameSite=Strict`, живёт
@@ -182,4 +197,13 @@ ISO-даты операций, `OPERATION_STATE_EXECUTED` и `INSTRUMENT_ID_TYPE
 вернул один открытый счёт с `ACCOUNT_ACCESS_LEVEL_READ_ONLY`, портфель и
 исполненные операции. Отсутствующая комиссия пришла как `null`, а не `0`.
 Правки `call()`/`getInstrument()` не потребовались.
+
+03.12.2026 отдельно проверены рыночные ручки на том же prod-контуре:
+`InstrumentsService/ShareBy`, `InstrumentsService/Etfs`,
+`MarketDataService/GetLastPrices` и `MarketDataService/GetCandles`.
+По реальному портфелю ETF `TCNY`, `TPAY`, `TGLD@` вернули 16, 29 и 22
+дневные свечи соответственно; `GetLastPrices` — текущие цены. Для денежной
+позиции `RUB000UTSTOM` инструмента в справочнике нет, поэтому график не
+строится. Те же данные получены через HTTP-ручку
+`/api/invest/candles` с `source: 'real'`.
 

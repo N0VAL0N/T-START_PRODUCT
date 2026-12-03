@@ -17,16 +17,76 @@ function loadEnv(root) {
   return { ...process.env, ...env };
 }
 
+const DEFAULT_SANDBOX_URL = 'https://sandbox-invest-public-api.tbank.ru/rest';
+
+/**
+ * Разделяет доступ к песочнице и к рыночным данным.
+ *
+ * Песочница нужна только для SandboxService (счёт, заявки, пополнение).
+ * Котировки, свечи, расписание и справочники должны идти в боевой контур:
+ * иначе карточка реальной бумаги показывает данные песочницы.
+ *
+ * Приоритет рыночного доступа:
+ *   1. TINVEST_MARKET_URL / TINVEST_MARKET_TOKEN — явная настройка;
+ *   2. MCP_URL / MCP_TOKEN (алиасы TINVEST_REAL_*) — реальный read-only контур;
+ *   3. sandbox URL/токен — только локальная разработка без реального токена.
+ *
+ * Функция чистая, чтобы выбор источника проверялся тестами без чтения .env.
+ */
+export function resolveMarketAccess(env = {}) {
+  const sandboxUrl = env.TINVEST_SANDBOX_URL || DEFAULT_SANDBOX_URL;
+  const sandboxToken = env.TINVEST_TOKEN || null;
+  const realUrl = env.MCP_URL || env.TINVEST_REAL_URL || null;
+  const realToken = env.MCP_TOKEN || env.TINVEST_REAL_TOKEN || null;
+  const explicitUrl = env.TINVEST_MARKET_URL || null;
+  const explicitToken = env.TINVEST_MARKET_TOKEN || null;
+  const realReady = Boolean(realUrl && realToken);
+
+  let marketUrl;
+  let marketToken;
+  let marketSource;
+  if (explicitUrl || explicitToken) {
+    marketUrl = explicitUrl || realUrl || sandboxUrl;
+    marketToken = explicitToken || realToken || sandboxToken;
+    marketSource = 'custom';
+  } else if (realReady) {
+    marketUrl = realUrl;
+    marketToken = realToken;
+    marketSource = 'real';
+  } else {
+    marketUrl = sandboxUrl;
+    marketToken = sandboxToken;
+    marketSource = 'sandbox';
+  }
+
+  return {
+    SANDBOX_URL: sandboxUrl,
+    SANDBOX_TOKEN: sandboxToken,
+    MARKET_URL: marketUrl,
+    MARKET_TOKEN: marketToken,
+    MARKET_SOURCE: marketSource,
+    // Обратная совместимость: старые места читают INVEST_URL/INVEST_TOKEN.
+    INVEST_URL: sandboxUrl,
+    INVEST_TOKEN: sandboxToken,
+  };
+}
+
 export function createConfig(root) {
   const ENV = loadEnv(root);
+  const access = resolveMarketAccess(ENV);
   return {
     PORT: Number(process.env.PORT || process.env.TSTART_PORT || 8787),
     AI_URL: ENV.DEEPSEEK_API_URL || 'https://api.deepseek.com',
     AI_KEY: ENV.DEEPSEEK_API_KEY,
     MODEL: ENV.DEEPSEEK_MODEL || 'deepseek-chat',
-    INVEST_URL: ENV.TINVEST_SANDBOX_URL || 'https://sandbox-invest-public-api.tbank.ru/rest',
-    INVEST_TOKEN: ENV.TINVEST_TOKEN,
+    ...access,
     APP_NAME: ENV.TINVEST_APP_NAME || 'T-Start',
+    // Рыночные данные читает тот же read-only контур, что и реальный счёт,
+    // поэтому отдельное имя приложения не обязательно.
+    MARKET_APP_NAME: ENV.TINVEST_MARKET_APP_NAME
+      || ENV.MCP_APP_NAME
+      || ENV.TINVEST_APP_NAME
+      || 'T-Start',
     CONTRACT: 'tinkoff.public.invest.api.contract.v1',
         INSECURE_TLS: ENV.TSTART_INSECURE_TLS === '1',
     DEPOSIT_DAILY_LIMIT: Number(ENV.SANDBOX_DEPOSIT_DAILY_LIMIT || 5000),
