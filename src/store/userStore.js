@@ -148,12 +148,17 @@ export const useUserStore = create(
       }),
 
       // Кэш живых котировок (НЕ персистится — только текущая сессия).
-      // Структура: { [ticker]: quote }. Источник — /api/quotes (реальный API).
+      // Структура: { [ticker]: quote }. Источник — /api/quotes выбранного контура.
       quotes: {},
       quotesAt: 0, // timestamp последней записи кэша котировок (для TTL)
+      quotesMode: 'sandbox', // контур кэша: sandbox | real
       quotesLoading: false,
       quotesError: null,
-      setQuotes: (quotes) => set({ quotes, quotesAt: Date.now() }),
+      setQuotes: (quotes, mode = null) => set((s) => ({
+        quotes,
+        quotesAt: Date.now(),
+        quotesMode: mode === 'real' || mode === 'sandbox' ? mode : s.quotesMode,
+      })),
       setQuotesStatus: (quotesLoading, quotesError = null) => set({ quotesLoading, quotesError }),
 
       // ---------- тема ----------
@@ -328,8 +333,20 @@ export const useUserStore = create(
 
       // Переключение режима отображения. Не пишет userData и не отправляется
       // в PUT /api/state: сервер по-прежнему не доверяет клиенту реальный контур.
-      setAccountMode: (mode) =>
-        set({ accountMode: mode === 'real' ? 'real' : 'sandbox' }),
+      // Кэш котировок сбрасываем: данные песочницы нельзя показывать как реальные
+      // (и наоборот) даже несколько секунд.
+      setAccountMode: (mode) => set((s) => {
+        const next = mode === 'real' ? 'real' : 'sandbox';
+        if (s.accountMode === next) return s;
+        return {
+          accountMode: next,
+          quotes: {},
+          quotesAt: 0,
+          quotesMode: next,
+          quotesError: null,
+          quotesLoading: false,
+        };
+      }),
 
       completeChapter: (chapterId) =>
         set((s) => {
@@ -450,7 +467,15 @@ export const useUserStore = create(
       setUserData: (userData) => set({ userData: normalizeUserData(userData) }),
 
       // ---------- сброс ----------
-      resetAccount: () => set({ userData: null, accountMode: 'sandbox' }),
+      resetAccount: () => set({
+        userData: null,
+        accountMode: 'sandbox',
+        quotes: {},
+        quotesAt: 0,
+        quotesMode: 'sandbox',
+        quotesError: null,
+        quotesLoading: false,
+      }),
     }),
     {
       name: STORAGE_KEY,

@@ -39,11 +39,12 @@ test('fetchCandles передаёт UID реальной позиции на с�
     };
   };
   try {
-    const res = await fetchCandles('TGLD@', 'month', 'de82be66-3b9b-4612-9572-61e3c6039013');
+    const res = await fetchCandles('TGLD@', 'month', 'de82be66-3b9b-4612-9572-61e3c6039013', 'real');
     const url = new URL(requested, 'http://localhost');
     assert.equal(url.searchParams.get('ticker'), 'TGLD@');
     assert.equal(url.searchParams.get('instrumentId'), 'de82be66-3b9b-4612-9572-61e3c6039013');
     assert.equal(url.searchParams.get('interval'), 'CANDLE_INTERVAL_DAY');
+    assert.equal(url.searchParams.get('market'), 'real');
     assert.equal(res.source, 'real');
   } finally {
     globalThis.fetch = originalFetch;

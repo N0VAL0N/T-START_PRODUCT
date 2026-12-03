@@ -19,18 +19,18 @@ export function useQuotes(tickers, { refreshMs = DEFAULT_REFRESH_MS } = {}) {
   const setQuotesStatus = useUserStore((s) => s.setQuotesStatus);
   const loading = useUserStore((s) => s.quotesLoading);
   const error = useUserStore((s) => s.quotesError);
+  const accountMode = useUserStore((s) => s.accountMode);
+  const market = accountMode === 'real' ? 'real' : 'sandbox';
 
   // Стабильный ключ из тикеров — чтобы не перезапускать эффект на новый массив.
   const key = (tickers || []).map((t) => String(t).toUpperCase()).sort().join(',');
 
-
-
   const load = useCallback(async () => {
-
     const list = key ? key.split(',') : [];
-    // Если по всем нужным тикерам есть свежий кэш — не дёргаем API.
+    // Если по всем нужным тикерам есть свежий кэш ИЗ ЭТОГО ЖЕ контура — не
+    // дёргаем API. Кэш песочницы нельзя показывать в реальном режиме.
     const state = useUserStore.getState();
-    const fresh = Date.now() - (state.quotesAt || 0) < CACHE_TTL_MS;
+    const fresh = state.quotesMode === market && Date.now() - (state.quotesAt || 0) < CACHE_TTL_MS;
     const allCached = list.length > 0 && list.every((t) => state.quotes?.[t] && state.quotes[t].price != null);
     if (fresh && allCached) {
       setQuotesStatus(false, null);
@@ -39,17 +39,17 @@ export function useQuotes(tickers, { refreshMs = DEFAULT_REFRESH_MS } = {}) {
 
     setQuotesStatus(true, null);
     try {
-      const arr = await fetchQuotes(list);
+      const arr = await fetchQuotes(list, market);
       const next = { ...useUserStore.getState().quotes };
       for (const q of arr) next[q.ticker] = q;
-      setQuotes(next);
+      setQuotes(next, market);
       setQuotesStatus(false, null);
     } catch (e) {
       // Оставляем последние известные значения (не обнуляем), но фиксируем ошибку.
       setQuotesStatus(false, e.message);
     }
 
-  }, [key, setQuotes, setQuotesStatus]);
+  }, [key, market, setQuotes, setQuotesStatus]);
 
   useEffect(() => {
     if (!key) return undefined;
@@ -73,7 +73,7 @@ export function useQuotes(tickers, { refreshMs = DEFAULT_REFRESH_MS } = {}) {
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [key, refreshMs, load]);
+  }, [key, market, refreshMs, load]);
 
   const byTicker = useMemo(() => {
     const out = {};

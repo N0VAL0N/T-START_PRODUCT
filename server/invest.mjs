@@ -3,10 +3,13 @@ import { deriveScheduleStatus, fallbackMarketStatus } from './market.mjs';
 
 export function createInvest({ httpsJson, config }) {
   // Два независимых контура T-Invest:
-  // - sandbox — только SandboxService (счёт, заявки, пополнение);
-  // - market  — MarketDataService/InstrumentsService боевого рынка.
-  // Раньше оба шли на sandbox URL, поэтому карточка реальной бумаги могла
-  // показывать свечи песочницы или не находить ETF.
+  // - sandbox — песочница: SandboxService (счёт, заявки, пополнение) и
+  //   рыночные данные для режима «Песочница»;
+  // - real — боевой рынок: MarketDataService/InstrumentsService для режима
+  //   «Реальный счёт».
+  // Контур выбирается ЯВНО на каждом рыночном вызове (`source`). По умолчанию
+  // используется песочница: так заявки и игровая экономика не могут случайно
+  // уйти в боевой контур.
   const SANDBOX_URL = config.SANDBOX_URL || config.INVEST_URL;
   const SANDBOX_TOKEN = config.SANDBOX_TOKEN || config.INVEST_TOKEN;
   const MARKET_URL = config.MARKET_URL || SANDBOX_URL;
@@ -14,7 +17,36 @@ export function createInvest({ httpsJson, config }) {
   const APP_NAME = config.APP_NAME;
   const MARKET_APP_NAME = config.MARKET_APP_NAME || APP_NAME;
   const CONTRACT = config.CONTRACT;
-  const marketSource = config.MARKET_SOURCE || (MARKET_URL === SANDBOX_URL ? 'sandbox' : 'real');
+  const REAL_MARKET_SOURCE = config.MARKET_SOURCE
+    || (MARKET_URL === SANDBOX_URL ? 'sandbox' : 'real');
+  const REAL_MARKET_READY = REAL_MARKET_SOURCE !== 'sandbox'
+    && Boolean(MARKET_URL && MARKET_TOKEN);
+
+  /** Куда идти за рыночными данными: sandbox (по умолчанию) или real. */
+  function resolveMarket(source = 'sandbox') {
+    if (source === 'real' && REAL_MARKET_READY) {
+      return {
+        key: 'real',
+        source: REAL_MARKET_SOURCE,
+        url: MARKET_URL,
+        token: MARKET_TOKEN,
+        appName: MARKET_APP_NAME,
+      };
+    }
+    return {
+      key: 'sandbox',
+      source: 'sandbox',
+      url: SANDBOX_URL,
+      token: SANDBOX_TOKEN,
+      appName: APP_NAME,
+    };
+  }
+
+  /** Подпись источника для UI: real/custom/sandbox. */
+  const marketSourceFor = (source = 'sandbox') => resolveMarket(source).source;
+  // Старое поле оставлено для health/логов; рыночные ручки используют
+  // marketSourceFor(), потому что источник теперь зависит от режима.
+  const marketSource = REAL_MARKET_SOURCE;
   const CANDLE_INTERVALS = new Set([
     'CANDLE_INTERVAL_1_MIN',
     'CANDLE_INTERVAL_5_MIN',
@@ -36,26 +68,30 @@ export function createInvest({ httpsJson, config }) {
   // в песочницу и не может случайно отправить сделку в боевой контур.
   const investCall = (method, body = {}) =>
     request(SANDBOX_URL, SANDBOX_TOKEN, APP_NAME, method, body);
-  const marketCall = (method, body = {}) =>
-    request(MARKET_URL, MARKET_TOKEN, MARKET_APP_NAME, method, body);
+  const marketCall = (method, body = {}, source = 'sandbox') => {
+    const target = resolveMarket(source);
+    return request(target.url, target.token, target.appName, method, body);
+  };
 
   const sharesCache = new Map();
   const quotesCache = new Map();
   // ETF — не акции: InstrumentsService/ShareBy для них отвечает 404, хотя
   // MarketDataService/GetCandles по их UID работает. Держим отдельный
-  // справочник и общий кэш разрешённых тикеров.
+  // справочник и общий кэш разрешённых тикеров. Ключи кэшей включают контур:
+  // sandbox и real не должны перетирать данные друг друга.
   const marketInstrumentsCache = new Map();
-  let allEtfsCache = { at: 0, list: [] };
+  const allEtfsCache = new Map();
   // Риск считаем отдельно от цены: 90 дней свечей на каждый тикер в одном
   // запросе каталога не помещаются в лимит Vercel. Кэш — 6 часов.
   const riskCache = new Map();
-  let allSharesCache = { at: 0, list: [] };
+  const allSharesCache = new Map();
   const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
   const RISK_TTL_MS = 6 * 60 * 60 * 1000;
   // Статус MOEX нужен всем экранам. Кэшируем на 2 минуты, чтобы Layout и
   // «Рынок» не дёргали расписание на каждый переход.
-  let marketStatusCache = { at: 0, data: null };
+  const marketStatusCache = new Map();
   const MARKET_STATUS_TTL_MS = 2 * 60 * 1000;
+  const cacheKey = (source, ticker) => `${resolveMarket(source).key}:${String(ticker || '').toUpperCase()}`;
   // accountId персональной песочницы на каждого пользователя (ключ — userKey).
   // Раньше была ОДНА глобальная переменная → все юзеры делили один счёт. Теперь — у каждого свой.
   const accountByUser = new Map();
@@ -77,11 +113,13 @@ export function createInvest({ httpsJson, config }) {
     };
   }
 
-  async function getAllShares() {
-    if (allSharesCache.list.length && Date.now() - allSharesCache.at < SHARE_TTL_MS) {
-      return allSharesCache.list;
+  async function getAllShares({ source = 'sandbox' } = {}) {
+    const target = resolveMarket(source);
+    const cached = allSharesCache.get(target.key);
+    if (cached?.list.length && Date.now() - cached.at < SHARE_TTL_MS) {
+      return cached.list;
     }
-    const data = await marketCall('InstrumentsService/Shares', { instrumentStatus: 'INSTRUMENT_STATUS_BASE' });
+    const data = await marketCall('InstrumentsService/Shares', { instrumentStatus: 'INSTRUMENT_STATUS_BASE' }, target.key);
     const raw = data?.instruments || [];
     const byTicker = new Map();
     for (const i of raw) {
@@ -92,39 +130,43 @@ export function createInvest({ httpsJson, config }) {
       if (!prev || (item.classCode === 'TQBR' && prev.classCode !== 'TQBR')) byTicker.set(key, item);
     }
     const list = [...byTicker.values()].sort((a, b) => a.ticker.localeCompare(b.ticker));
-    allSharesCache = { at: Date.now(), list };
+    allSharesCache.set(target.key, { at: Date.now(), list });
     return list;
   }
 
-  async function getAllEtfs() {
-    if (allEtfsCache.list.length && Date.now() - allEtfsCache.at < SHARE_TTL_MS) {
-      return allEtfsCache.list;
+  async function getAllEtfs({ source = 'sandbox' } = {}) {
+    const target = resolveMarket(source);
+    const cached = allEtfsCache.get(target.key);
+    if (cached?.list.length && Date.now() - cached.at < SHARE_TTL_MS) {
+      return cached.list;
     }
-    const data = await marketCall('InstrumentsService/Etfs', { instrumentStatus: 'INSTRUMENT_STATUS_BASE' });
+    const data = await marketCall('InstrumentsService/Etfs', { instrumentStatus: 'INSTRUMENT_STATUS_BASE' }, target.key);
     const list = (data?.instruments || [])
       .filter((i) => i?.ticker)
       .map((i) => normalizeMarketInstrument(i, 'etf'));
-    allEtfsCache = { at: Date.now(), list };
+    allEtfsCache.set(target.key, { at: Date.now(), list });
     return list;
   }
 
-  async function getShare(ticker) {
+  async function getShare(ticker, { source = 'sandbox' } = {}) {
     const key = String(ticker || '').toUpperCase();
-    const cached = sharesCache.get(key);
+    const target = resolveMarket(source);
+    const cacheId = cacheKey(target.key, key);
+    const cached = sharesCache.get(cacheId);
     if (cached && Date.now() - cached.at < SHARE_TTL_MS) return cached.share;
     try {
-      const all = await getAllShares();
+      const all = await getAllShares({ source: target.key });
       const found = all.find(s => s.ticker === key);
       if (found) {
-        sharesCache.set(key, { at: Date.now(), share: found });
+        sharesCache.set(cacheId, { at: Date.now(), share: found });
         return found;
       }
     } catch { /* ниже — точечный запрос */ }
-    const data = await marketCall('InstrumentsService/ShareBy', { idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'TQBR', id: key });
+    const data = await marketCall('InstrumentsService/ShareBy', { idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'TQBR', id: key }, target.key);
     const inst = data?.instrument;
     if (!inst) throw new Error(`INSTRUMENT_NOT_FOUND: ${key}`);
     const share = normalizeMarketInstrument(inst, 'share');
-    sharesCache.set(key, { at: Date.now(), share });
+    sharesCache.set(cacheId, { at: Date.now(), share });
     return share;
   }
 
@@ -133,26 +175,30 @@ export function createInvest({ httpsJson, config }) {
    * Для карточек реального портфеля этого достаточно; заявки по-прежнему
    * проверяются отдельно через resolveTradeableShare (только акции).
    */
-  async function getMarketInstrument(ticker) {
+  async function getMarketInstrument(ticker, { source = 'sandbox' } = {}) {
     const key = String(ticker || '').toUpperCase();
     if (!key) throw new Error('BAD_TICKER');
-    const cached = marketInstrumentsCache.get(key);
+    const target = resolveMarket(source);
+    const cacheId = cacheKey(target.key, key);
+    const cached = marketInstrumentsCache.get(cacheId);
     if (cached && Date.now() - cached.at < SHARE_TTL_MS) return cached.instrument;
 
-    const all = await getAllShares();
+    const all = await getAllShares({ source: target.key });
     let found = all.find(s => s.ticker === key);
     let instrumentType = 'share';
     if (!found) {
-      const etfs = await getAllEtfs();
-      found = etfs.find(s => s.ticker === key);
-      instrumentType = 'etf';
+      try {
+        const etfs = await getAllEtfs({ source: target.key });
+        found = etfs.find(s => s.ticker === key);
+        instrumentType = 'etf';
+      } catch { /* нет списка ETF — попробуем точечный EtfBy ниже */ }
     }
     // Точечные запросы — если бумага ещё не попала в кэш списка.
     if (!found) {
       try {
         const data = await marketCall('InstrumentsService/ShareBy', {
           idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'TQBR', id: key,
-        });
+        }, target.key);
         if (data?.instrument) {
           found = normalizeMarketInstrument(data.instrument, 'share');
           instrumentType = 'share';
@@ -163,7 +209,7 @@ export function createInvest({ httpsJson, config }) {
       try {
         const data = await marketCall('InstrumentsService/EtfBy', {
           idType: 'INSTRUMENT_ID_TYPE_TICKER', classCode: 'TQBR', id: key,
-        });
+        }, target.key);
         if (data?.instrument) {
           found = normalizeMarketInstrument(data.instrument, 'etf');
           instrumentType = 'etf';
@@ -172,20 +218,20 @@ export function createInvest({ httpsJson, config }) {
     }
     if (!found) throw new Error(`INSTRUMENT_NOT_FOUND: ${key}`);
     found.instrumentType = found.instrumentType || instrumentType;
-    marketInstrumentsCache.set(key, { at: Date.now(), instrument: found });
+    marketInstrumentsCache.set(cacheId, { at: Date.now(), instrument: found });
     return found;
   }
 
-  async function getLastPrice(instrumentId) {
-    const data = await marketCall('MarketDataService/GetLastPrices', { instrumentId: [instrumentId] });
+  async function getLastPrice(instrumentId, { source = 'sandbox' } = {}) {
+    const data = await marketCall('MarketDataService/GetLastPrices', { instrumentId: [instrumentId] }, source);
     return fromQ(data?.lastPrices?.[0]?.price);
   }
 
-  async function computeRisk(instrumentId) {
+  async function computeRisk(instrumentId, { source = 'sandbox' } = {}) {
     try {
       const to = new Date();
       const from = new Date(to.getTime() - 90 * 24 * 60 * 60 * 1000);
-      const data = await marketCall('MarketDataService/GetCandles', { instrumentId, from: from.toISOString(), to: to.toISOString(), interval: 'CANDLE_INTERVAL_DAY' });
+      const data = await marketCall('MarketDataService/GetCandles', { instrumentId, from: from.toISOString(), to: to.toISOString(), interval: 'CANDLE_INTERVAL_DAY' }, source);
       const candles = data?.candles || [];
       if (candles.length < 10) return { riskLevel: null, volatility: null, maxDrawdown: null, riskNote: 'нет данных для оценки' };
       const closes = candles.map(c => fromQ(c.close));
@@ -205,13 +251,14 @@ export function createInvest({ httpsJson, config }) {
     }
   }
 
-  async function getRisk(ticker) {
+  async function getRisk(ticker, { source = 'sandbox' } = {}) {
     const key = ticker.toUpperCase();
-    const cached = riskCache.get(key);
+    const cacheId = cacheKey(source, key);
+    const cached = riskCache.get(cacheId);
     if (cached && Date.now() - cached.at < RISK_TTL_MS) return cached.data;
-    const instrument = await getMarketInstrument(key);
-    const data = await computeRisk(instrument.uid || instrument.figi);
-    riskCache.set(key, { at: Date.now(), data });
+    const instrument = await getMarketInstrument(key, { source });
+    const data = await computeRisk(instrument.uid || instrument.figi, { source });
+    riskCache.set(cacheId, { at: Date.now(), data });
     return data;
   }
 
@@ -219,9 +266,11 @@ export function createInvest({ httpsJson, config }) {
    * Статус торгов MOEX. Сначала спрашиваем расписание у T-Invest; при любой
    * ошибке отдаём ориентировочный статус (source='fallback'), а не «Онлайн».
    */
-  async function getMarketStatus() {
-    if (marketStatusCache.data && Date.now() - marketStatusCache.at < MARKET_STATUS_TTL_MS) {
-      return marketStatusCache.data;
+  async function getMarketStatus({ source = 'sandbox' } = {}) {
+    const target = resolveMarket(source);
+    const cached = marketStatusCache.get(target.key);
+    if (cached?.data && Date.now() - cached.at < MARKET_STATUS_TTL_MS) {
+      return cached.data;
     }
     const now = new Date();
     try {
@@ -230,36 +279,38 @@ export function createInvest({ httpsJson, config }) {
       const to = new Date(now.getTime() + 8 * 24 * 60 * 60 * 1000);
       const schedule = await marketCall('InstrumentsService/TradingSchedules', {
         exchange: 'MOEX', from: now.toISOString(), to: to.toISOString(),
-      });
+      }, target.key);
       const data = deriveScheduleStatus(schedule, now);
       if (data) {
-        marketStatusCache = { at: Date.now(), data };
+        marketStatusCache.set(target.key, { at: Date.now(), data });
         return data;
       }
     } catch { /* ниже — честный fallback */ }
     const data = fallbackMarketStatus(now);
-    marketStatusCache = { at: Date.now(), data };
+    marketStatusCache.set(target.key, { at: Date.now(), data });
     return data;
   }
 
-  async function getQuote(ticker) {
+  async function getQuote(ticker, { source = 'sandbox' } = {}) {
     const key = ticker.toUpperCase();
-    const cached = quotesCache.get(key);
+    const target = resolveMarket(source);
+    const cacheId = cacheKey(target.key, key);
+    const cached = quotesCache.get(cacheId);
     if (cached && Date.now() - cached.at < 15000) return cached.data;
-    const instrument = await getMarketInstrument(key);
+    const instrument = await getMarketInstrument(key, { source: target.key });
     const instrumentId = instrument.uid || instrument.figi;
     let price = null;
-    try { price = await getLastPrice(instrumentId); } catch { price = null; }
+    try { price = await getLastPrice(instrumentId, { source: target.key }); } catch { price = null; }
     let change = null;
     try {
       const now = new Date(); const startOfDay = new Date(now); startOfDay.setHours(0, 0, 0, 0);
-      const d = await marketCall('MarketDataService/GetCandles', { instrumentId, from: startOfDay.toISOString(), to: now.toISOString(), interval: 'CANDLE_INTERVAL_DAY' });
+      const d = await marketCall('MarketDataService/GetCandles', { instrumentId, from: startOfDay.toISOString(), to: now.toISOString(), interval: 'CANDLE_INTERVAL_DAY' }, target.key);
       const open = d?.candles?.[0] ? fromQ(d.candles[0].open) : null;
       if (price != null && open) change = Number((((price - open) / open) * 100).toFixed(2));
     } catch { change = null; }
     // Риск НЕ считаем синхронно с ценой: он догружается отдельной ручкой и
     // кэшируется на 6 часов. Если оценки ещё нет — честный null, не «Умеренный».
-    const riskCached = riskCache.get(key);
+    const riskCached = riskCache.get(cacheId);
     const risk = riskCached && Date.now() - riskCached.at < RISK_TTL_MS
       ? riskCached.data
       : { riskLevel: null, volatility: null, maxDrawdown: null, riskNote: null };
@@ -267,9 +318,9 @@ export function createInvest({ httpsJson, config }) {
       ticker: instrument.ticker, name: instrument.name,
       price: price != null ? Math.round(price) : null, priceExact: price,
       change, lot: instrument.lot, instrumentType: instrument.instrumentType,
-      marketSource, ...risk,
+      marketSource: target.source, ...risk,
     };
-    quotesCache.set(key, { at: Date.now(), data: quote });
+    quotesCache.set(cacheId, { at: Date.now(), data: quote });
     return quote;
   }
 
@@ -360,10 +411,11 @@ export function createInvest({ httpsJson, config }) {
    * instrumentId приходит из реального портфеля: для ETF/фондов это надёжнее
    * тикера, а также исключает лишний запрос справочника.
    */
-  async function getCandles(ticker, from, to, interval = 'CANDLE_INTERVAL_DAY', instrumentId = null) {
+  async function getCandles(ticker, from, to, interval = 'CANDLE_INTERVAL_DAY', instrumentId = null, { source = 'sandbox' } = {}) {
+    const target = resolveMarket(source);
     let id = instrumentId ? String(instrumentId).trim() : null;
     if (!id) {
-      const instrument = await getMarketInstrument(ticker);
+      const instrument = await getMarketInstrument(ticker, { source: target.key });
       id = instrument.uid || instrument.figi;
     }
     if (!id) throw new Error('INSTRUMENT_NOT_FOUND');
@@ -378,7 +430,7 @@ export function createInvest({ httpsJson, config }) {
       from: fromDate.toISOString(),
       to: toDate.toISOString(),
       interval: safeInterval,
-    });
+    }, target.key);
     return (data?.candles || []).map(c => ({
       time: c.time,
       open: fromQ(c.open),
@@ -388,17 +440,18 @@ export function createInvest({ httpsJson, config }) {
     }));
   }
 
-  async function getBrand(ticker) {
-    const instrument = await getMarketInstrument(ticker);
+  async function getBrand(ticker, { source = 'sandbox' } = {}) {
+    const target = resolveMarket(source);
+    const instrument = await getMarketInstrument(ticker, { source: target.key });
     const brandUid = instrument.brand?.uid;
     if (!brandUid) return null;
-    const data = await marketCall('InstrumentsService/GetBrandBy', { id: brandUid });
+    const data = await marketCall('InstrumentsService/GetBrandBy', { id: brandUid }, target.key);
     return data?.brand || null;
   }
 
   // Фильтруем акции, у которых нет цены или торговля недоступна
-  async function getTradableShares() {
-    const all = await getAllShares();
+  async function getTradableShares({ source = 'sandbox' } = {}) {
+    const all = await getAllShares({ source });
     // В T-Invest API есть флаг apiTradeAvailableFlag
     return all.filter(s => s.apiTradeAvailableFlag !== false);
   }
@@ -410,6 +463,6 @@ export function createInvest({ httpsJson, config }) {
     listSandboxAccounts, getRubBalance, openSandbox,
     sandboxPayIn, getPortfolio, resolveTradeableShare, getCandles, getBrand,
     getTradableShares, fixedAccountId: FIXED_ACCOUNT_ID,
-    marketSource,
+    marketSource, marketSourceFor, realMarketReady: REAL_MARKET_READY,
   };
 }

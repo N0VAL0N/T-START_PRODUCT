@@ -45,12 +45,16 @@ InstrumentsService/GetInstrumentBy
 | `TINVEST_MARKET_TOKEN` | нет | Отдельный read-only токен для рыночных данных. Если не задан, используется `MCP_TOKEN`, затем `TINVEST_TOKEN`. |
 | `TSTART_MCP_COOKIE_SECURE` | локально | `0` — отключить `Secure` у cookie доступа на localhost по http. На Vercel не задавать. |
 
-Котировки, свечи, расписание торгов и справочники бумаг идут **не в песочницу**,
-а в боевой контур: сначала `TINVEST_MARKET_URL/TOKEN`, затем `MCP_URL/TOKEN`.
-`SandboxService` (счёт, заявки, пополнение) остаётся на `TINVEST_SANDBOX_URL` и
-`TINVEST_TOKEN`. Поэтому read-only токен реального счёта должен иметь доступ к
-`MarketDataService` и `InstrumentsService`. Если реального токена нет, сервер
-честно отдаёт `marketSource: 'sandbox'`, а карточка показывает предупреждение.
+Рыночные данные идут по режиму. В песочнице котировки, свечи, расписание торгов и
+справочники бумаг читаются из `TINVEST_SANDBOX_URL` с `TINVEST_TOKEN`. В реальном
+режиме клиент передаёт `market=real`, и те же методы идут в боевой контур: сначала
+`TINVEST_MARKET_URL/TOKEN`, затем `MCP_URL/TOKEN`. `SandboxService` (счёт, заявки,
+пополнение) всегда остаётся на `TINVEST_SANDBOX_URL` и `TINVEST_TOKEN`. Поэтому
+read-only токен реального счёта должен иметь доступ к `MarketDataService` и
+`InstrumentsService`. Если реального токена нет, реальный режим честно отдаёт
+`marketSource: 'sandbox'`, а карточка показывает предупреждение. Запросы с
+`market=real` требуют ту же cookie доступа, что и `/api/real/*`: прод-токен не
+расходуется анонимными клиентами.
 
 Для ETF (`TCNY`, `TPAY`, `TGLD@`) справочник акций не подходит: `ShareBy`
 отвечает 404. Сервер ищет их через `InstrumentsService/Etfs`, а карточка
@@ -205,5 +209,6 @@ ISO-даты операций, `OPERATION_STATE_EXECUTED` и `INSTRUMENT_ID_TYPE
 дневные свечи соответственно; `GetLastPrices` — текущие цены. Для денежной
 позиции `RUB000UTSTOM` инструмента в справочнике нет, поэтому график не
 строится. Те же данные получены через HTTP-ручку
-`/api/invest/candles` с `source: 'real'`.
+`/api/invest/candles?...&market=real` с `source: 'real'`; без `market=real`
+сервер отвечает из песочницы, как и положено режиму «Песочница».
 

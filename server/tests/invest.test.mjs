@@ -1,7 +1,8 @@
 // ===== Тесты рыночного клиента T-Invest без сети =====
-// Проверяем две вещи, которые ломали карточки реального портфеля:
-// 1) свечи/котировки идут в MARKET_URL, а SandboxService — в SANDBOX_URL;
-// 2) ETF резолвится через InstrumentsService/Etfs, а не только ShareBy.
+// Проверяем три вещи, которые ломали карточки:
+// 1) по умолчанию рыночные данные идут в песочницу;
+// 2) в реальном режиме (`source: 'real'`) — в MARKET_URL;
+// 3) ETF резолвится через InstrumentsService/Etfs, а не только ShareBy.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInvest } from '../invest.mjs';
@@ -21,7 +22,7 @@ const BASE_CONFIG = {
   ENV: {},
 };
 
-function makeInvest() {
+function makeInvest(config = BASE_CONFIG) {
   const calls = [];
   const httpsJson = async (url, { method, headers, body }) => {
     calls.push({ url, method, headers, body });
@@ -60,10 +61,10 @@ function makeInvest() {
     }
     throw new Error(`HTTP 404: unexpected ${url}`);
   };
-  return { invest: createInvest({ httpsJson, config: BASE_CONFIG }), calls };
+  return { invest: createInvest({ httpsJson, config }), calls };
 }
 
-test('свечи ETF по тикеру идут в боевой MARKET_URL', async () => {
+test('по умолчанию свечи ETF идут в песочницу', async () => {
   const { invest, calls } = makeInvest();
   const from = new Date('2026-11-01T00:00:00Z');
   const to = new Date('2026-12-01T00:00:00Z');
@@ -73,6 +74,21 @@ test('свечи ETF по тикеру идут в боевой MARKET_URL', asy
   assert.equal(candles[0].close, 13.11);
   const request = calls.find((c) => c.url.endsWith('MarketDataService/GetCandles'));
   assert.ok(request, 'GetCandles не вызван');
+  assert.match(request.url, /^https:\/\/sandbox\.test\/rest\//);
+  assert.equal(request.headers.Authorization, 'Bearer sandbox-token');
+  assert.equal(request.body.instrumentId, 'uid-tcny');
+});
+
+test('в реальном режиме свечи ETF идут в боевой MARKET_URL', async () => {
+  const { invest, calls } = makeInvest();
+  const from = new Date('2026-11-01T00:00:00Z');
+  const to = new Date('2026-12-01T00:00:00Z');
+  const candles = await invest.getCandles(
+    'TCNY', from, to, 'CANDLE_INTERVAL_DAY', null, { source: 'real' },
+  );
+
+  assert.equal(candles.length, 1);
+  const request = calls.find((c) => c.url.endsWith('MarketDataService/GetCandles'));
   assert.match(request.url, /^https:\/\/market\.test\/rest\//);
   assert.equal(request.headers.Authorization, 'Bearer market-token');
   assert.equal(request.body.instrumentId, 'uid-tcny');
@@ -86,19 +102,41 @@ test('instrumentId из реальной позиции избавляет от 
     new Date('2026-12-01T00:00:00Z'),
     'CANDLE_INTERVAL_DAY',
     'de82be66-3b9b-4612-9572-61e3c6039013',
+    { source: 'real' },
   );
   assert.equal(candles.length, 1);
   assert.equal(calls.some((c) => c.url.includes('InstrumentsService/')), false);
   assert.equal(calls[0].body.instrumentId, 'de82be66-3b9b-4612-9572-61e3c6039013');
+  assert.match(calls[0].url, /^https:\/\/market\.test\/rest\//);
 });
 
-test('котировка ETF работает без ShareBy и помечает источник рынка', async () => {
+test('котировка ETF в песочнице помечает источник sandbox', async () => {
   const { invest } = makeInvest();
   const quote = await invest.getQuote('TCNY');
   assert.equal(quote.ticker, 'TCNY');
   assert.equal(quote.priceExact, 13.11);
   assert.equal(quote.instrumentType, 'etf');
+  assert.equal(quote.marketSource, 'sandbox');
+});
+
+test('котировка ETF в реальном режиме идёт в MARKET_URL и помечает real', async () => {
+  const { invest, calls } = makeInvest();
+  const quote = await invest.getQuote('TCNY', { source: 'real' });
   assert.equal(quote.marketSource, 'real');
+  assert.match(calls[0].url, /^https:\/\/market\.test\/rest\//);
+  assert.equal(calls[0].headers.Authorization, 'Bearer market-token');
+});
+
+test('без реального токена source=real честно откатывается в песочницу', async () => {
+  const { invest, calls } = makeInvest({
+    ...BASE_CONFIG,
+    MARKET_URL: BASE_CONFIG.SANDBOX_URL,
+    MARKET_TOKEN: BASE_CONFIG.SANDBOX_TOKEN,
+    MARKET_SOURCE: 'sandbox',
+  });
+  const quote = await invest.getQuote('TCNY', { source: 'real' });
+  assert.equal(quote.marketSource, 'sandbox');
+  assert.match(calls[0].url, /^https:\/\/sandbox\.test\/rest\//);
 });
 
 test('SandboxService по-прежнему ходит только в песочницу', async () => {

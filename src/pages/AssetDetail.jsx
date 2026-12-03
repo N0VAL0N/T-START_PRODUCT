@@ -133,6 +133,9 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const setQuotes = useUserStore((s) => s.setQuotes);
   const unlockExam = useUserStore((s) => s.unlockExam);
   const { isReal } = useAccountMode();
+  // Контур рыночных данных строго по режиму: песочница → sandbox API,
+  // реальный счёт → боевой рынок. Смешивать их нельзя.
+  const market = isReal ? 'real' : 'sandbox';
   const real = useRealAccount({ enabled: isReal, includeOperations: false });
 
   const examPassed = userData?.examPassed === true;
@@ -215,47 +218,47 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   // 1. Котировка: один раз на тикер. Кладём в общий кэш, чтобы /buy открывался мгновенно.
   useEffect(() => {
     let alive = true;
-    fetchQuotes([ticker])
+    fetchQuotes([ticker], market)
       .then((quotes) => {
         if (!alive) return;
         const item = quotes?.[0] || null;
         setStock(item);
-        if (item) setQuotes({ ...useUserStore.getState().quotes, [ticker]: item });
+        if (item) setQuotes({ ...useUserStore.getState().quotes, [ticker]: item }, market);
       })
       .catch(() => { if (alive) setStock(null); })
       .finally(() => { if (alive) setStockLoaded(true); });
     return () => { alive = false; };
-  }, [ticker, setQuotes]);
+  }, [ticker, market, setQuotes]);
 
   // 1b. Риск грузится отдельно (90 дней свечей, серверный кэш 6 часов):
   // цена карточки не должна ждать этот тяжёлый запрос.
   useEffect(() => {
     let alive = true;
-    fetchRisk([ticker])
+    fetchRisk([ticker], market)
       .then((risks) => {
         if (!alive || !risks?.[0]) return;
         setStock((prev) => (prev ? { ...prev, ...risks[0] } : prev));
       })
       .catch(() => { /* нет оценки — покажем «риск н/д» */ });
     return () => { alive = false; };
-  }, [ticker]);
+  }, [ticker, market]);
 
   // 2. О компании — отдельно от графика, чтобы смена таймфрейма не трогала блок.
   useEffect(() => {
     if (!companyUnlocked) return undefined;
     let alive = true;
-    fetchBrand(ticker)
+    fetchBrand(ticker, market)
       .then((b) => { if (alive) setBrand(b); })
       .catch(() => { if (alive) setBrand(null); });
     return () => { alive = false; };
-  }, [ticker, companyUnlocked]);
+  }, [ticker, companyUnlocked, market]);
 
   // 3. Свечи: смена таймфрейма грузит только график. Старые свечи остаются
   //    на экране (с полупрозрачной подложкой), страница не «перезагружается».
   useEffect(() => {
     if (!chartUnlocked || chartDisabled) return undefined;
     let alive = true;
-    fetchCandles(ticker, timeframe, realInstrumentId)
+    fetchCandles(ticker, timeframe, realInstrumentId, market)
       .then((res) => {
         if (!alive) return;
         setCandles(res.candles);
@@ -269,7 +272,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
       })
       .finally(() => { if (alive) setPendingTimeframe(null); });
     return () => { alive = false; };
-  }, [ticker, chartUnlocked, timeframe, chartDisabled, realInstrumentId]);
+  }, [ticker, chartUnlocked, timeframe, chartDisabled, realInstrumentId, market]);
 
   // Смена таймфрейма — обычный обработчик: индикатор загрузки включается сразу,
   // а страница остаётся на месте (никакого полноэкранного спиннера).
@@ -503,7 +506,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         ) : null}
         <p className="text-[10px] text-gray-400 text-center mt-3">
           {isReal
-            ? `Котировки T-Invest API${viewStock?.marketSource === 'real' ? ' (реальный рынок)' : ''}. Реальный счёт — только просмотр. Не является ИИР.`
+            ? `Котировки T-Invest API${viewStock?.marketSource && viewStock.marketSource !== 'sandbox' ? ' (реальный рынок)' : ''}. Реальный счёт — только просмотр. Не является ИИР.`
             : 'Котировки T-Invest API. Сделки — в тестовой песочнице. Не является ИИР.'}
         </p>
       </div>

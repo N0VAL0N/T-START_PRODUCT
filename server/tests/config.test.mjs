@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveMarketAccess } from '../config.mjs';
 
-test('рыночные данные идут в реальный контур, сделки — в песочницу', () => {
+test('реальный контур настраивается отдельно, песочница не подменяется', () => {
   const access = resolveMarketAccess({
     TINVEST_SANDBOX_URL: 'https://sandbox.test/rest',
     TINVEST_TOKEN: 'sandbox-token',

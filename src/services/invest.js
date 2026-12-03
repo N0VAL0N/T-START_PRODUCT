@@ -1,5 +1,6 @@
-// Клиент песочницы T-Invest. Все вызовы идут через наш бэкенд (/api/invest/*),
-// который держит токен и решает CORS/TLS. Фронт токенов НЕ видит.
+// Клиент T-Invest. Все вызовы идут через наш бэкенд (/api/invest/*, /api/quotes,
+// /api/shares), который держит токены и решает CORS/TLS. Фронт токенов НЕ видит.
+// Режим выбирается параметром market: песочница по умолчанию, real — боевой контур.
 // isInvestConfigured() на фронте всегда true — реальная конфигурация проверяется на бэке
 // (health: /api/health). Если бэк не запущен — вызов бросит ошибку, UI это обработает.
 
@@ -76,16 +77,16 @@ export async function tradeByTicker(accountId, { ticker, lots = 1, qty = null, d
 }
 
 /**
- * Реальные котировки с бэкенда (/api/quotes). Цены/риск — из T-Invest API.
+ * Котировки с бэкенда (/api/quotes). Цены/риск — из T-Invest API.
+ * `market` выбирает контур: песочница (по умолчанию) или боевой рынок.
  * Возвращает массив: [{ ticker, name, price, priceExact, change, lot, riskLevel, volatility, maxDrawdown, riskNote }]
  * Если по тикеру нет данных — поля null (без выдуманных значений).
- * Если tickers не переданы — бэкенд отдаёт реальный список акций песочницы (без моков).
+ * Если tickers не переданы — бэкенд отдаёт список акций выбранного контура (без моков).
  */
-export async function fetchQuotes(tickers) {
-  const qs = Array.isArray(tickers) && tickers.length
-    ? `?tickers=${encodeURIComponent(tickers.join(','))}`
-    : '';
-  const res = await fetch(`${API}/quotes${qs}`);
+export async function fetchQuotes(tickers, market = 'sandbox') {
+  const params = new URLSearchParams({ market: market === 'real' ? 'real' : 'sandbox' });
+  if (Array.isArray(tickers) && tickers.length) params.set('tickers', tickers.join(','));
+  const res = await fetch(`${API}/quotes?${params.toString()}`);
   if (!res.ok) throw new Error(`QUOTES_ERROR_${res.status}`);
   const data = await res.json();
   return data.quotes || [];
@@ -95,22 +96,27 @@ export async function fetchQuotes(tickers) {
  * Оценка риска отдельно от цены. Каталог сначала показывает цены, затем
  * догружает риск (90 дней свечей на тикер) с длинным кэшем на сервере.
  */
-export async function fetchRisk(tickers) {
+export async function fetchRisk(tickers, market = 'sandbox') {
   const list = Array.isArray(tickers) ? tickers.filter(Boolean) : [];
   if (!list.length) return [];
-  const qs = `?tickers=${encodeURIComponent(list.join(','))}`;
-  const res = await fetch(`${API}/risk${qs}`);
+  const params = new URLSearchParams({
+    tickers: list.join(','),
+    market: market === 'real' ? 'real' : 'sandbox',
+  });
+  const res = await fetch(`${API}/risk?${params.toString()}`);
   if (!res.ok) throw new Error(`RISK_ERROR_${res.status}`);
   const data = await res.json();
   return data.risks || [];
 }
 
 /**
- * Справочник всех торгуемых акций песочницы (/api/shares) — без цен.
+ * Справочник всех торгуемых акций (/api/shares) — без цен.
+ * `market` выбирает контур: песочница (по умолчанию) или боевой рынок.
  * Возвращает [{ ticker, name, lot, classCode }].
  */
-export async function fetchShares() {
-  const res = await fetch(`${API}/shares`);
+export async function fetchShares(market = 'sandbox') {
+  const params = new URLSearchParams({ market: market === 'real' ? 'real' : 'sandbox' });
+  const res = await fetch(`${API}/shares?${params.toString()}`);
   if (!res.ok) throw new Error(`SHARES_ERROR_${res.status}`);
   const data = await res.json();
   return data.shares || [];

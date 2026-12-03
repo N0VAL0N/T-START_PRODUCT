@@ -21,6 +21,9 @@ export function useMarket({ userData, myTickers = null } = {}) {
   const [allTickers, setAllTickers] = useState([]);
   const [risksMap, setRisksMap] = useState({});
   const riskRequestedRef = useRef(new Set());
+  const accountMode = useUserStore((s) => s.accountMode);
+  const market = accountMode === 'real' ? 'real' : 'sandbox';
+  const marketRef = useRef(market);
   const cachedQuotes = useUserStore((s) => s.quotes);
   const setStoreQuotes = useUserStore((s) => s.setQuotes);
   const [pricesMap, setPricesMap] = useState(() => (cachedQuotes && typeof cachedQuotes === 'object' ? cachedQuotes : {}));
@@ -39,6 +42,20 @@ export function useMarket({ userData, myTickers = null } = {}) {
   const pricesRef = useRef(pricesMap);
   useEffect(() => { pricesRef.current = pricesMap; }, [pricesMap]);
 
+  // Смена контура (песочница ↔ реальный счёт): цены, риск и «нет данных»
+  // относятся к конкретному API. Старые значения не переносим.
+  useEffect(() => {
+    if (marketRef.current === market) return;
+    marketRef.current = market;
+    riskRequestedRef.current.clear();
+    noPriceRef.current.clear();
+    setAllTickers([]);
+    setRisksMap({});
+    setPricesMap({});
+    setPricesSettled(false);
+    setLoading(true);
+  }, [market]);
+
   const loadPrices = useCallback(async (tickersToLoad) => {
     const toLoad = tickersToLoad.filter((t) => !noPriceRef.current.has(t) && !pricesRef.current[t]);
     if (isLoadingRef.current || !toLoad.length) return;
@@ -49,7 +66,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
       for (let i = 0; i < toLoad.length; i += CHUNK) chunks.push(toLoad.slice(i, i + CHUNK));
       for (let i = 0; i < chunks.length; i += MAX_PARALLEL) {
         const group = chunks.slice(i, i + MAX_PARALLEL);
-        const results = await Promise.all(group.map((chunk) => fetchQuotes(chunk)));
+        const results = await Promise.all(group.map((chunk) => fetchQuotes(chunk, market)));
         setPricesMap((prev) => {
           const next = { ...prev };
           results.flat().forEach((q) => {
@@ -57,7 +74,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
             if (q.price == null) noPriceRef.current.add(q.ticker);
           });
           // Сохраняем в общий кэш (persist между сессиями).
-          setStoreQuotes({ ...useUserStore.getState().quotes, ...next });
+          setStoreQuotes({ ...useUserStore.getState().quotes, ...next }, market);
           return next;
         });
       }
@@ -68,7 +85,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
       setRefreshing(false);
       setPricesSettled(true);
     }
-  }, [setStoreQuotes]);
+  }, [market, setStoreQuotes]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -76,7 +93,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
       setLoading(true);
       setError(null);
       try {
-        const shares = await fetchShares();
+        const shares = await fetchShares(market);
         if (isCancelled) return;
         const validShares = shares.filter((s) => s.ticker.length <= 5 && s.name.length > 2);
         setAllTickers(validShares);
@@ -88,7 +105,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
     };
     loadShares();
     return () => { isCancelled = true; };
-  }, [loadPrices]);
+  }, [loadPrices, market]);
 
   useEffect(() => {
     // Риск грузим только для видимых бумаг и только один раз на тикер.
@@ -105,7 +122,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
       for (let i = 0; i < need.length; i += 3) {
         const chunk = need.slice(i, i + 3);
         try {
-          const risks = await fetchRisk(chunk);
+          const risks = await fetchRisk(chunk, market);
           if (cancelled || !risks.length) continue;
           setRisksMap((prev) => {
             const next = { ...prev };
@@ -119,7 +136,7 @@ export function useMarket({ userData, myTickers = null } = {}) {
       }
     })();
     return () => { cancelled = true; };
-  }, [pricesSettled, allTickers, visibleCount]);
+  }, [pricesSettled, allTickers, visibleCount, market]);
 
   useEffect(() => {
     const observer = new IntersectionObserver(

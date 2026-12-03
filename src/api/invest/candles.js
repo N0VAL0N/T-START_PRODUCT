@@ -31,15 +31,17 @@ export function candleRequest(timeframe = 'month', now = new Date()) {
  * @param {string} ticker - Тикер (SBER, TCNY, TGLD@)
  * @param {string} timeframe - 'day' | 'week' | 'month' | 'year'
  * @param {string} [instrumentId] - UID/FIGI из реального портфеля: для ETF надёжнее тикера
+ * @param {'sandbox'|'real'} [market] - режим счёта: песочница или боевой рынок
  * @returns {Promise<{ candles: Array, interval: string, timeframe: string, source?: string }>}
  */
-export async function fetchCandles(ticker, timeframe = 'month', instrumentId = '') {
+export async function fetchCandles(ticker, timeframe = 'month', instrumentId = '', market = 'sandbox') {
   const request = candleRequest(timeframe);
   const params = new URLSearchParams({
     ticker: String(ticker || '').toUpperCase(),
     from: request.from,
     to: request.to,
     interval: request.interval,
+    market: market === 'real' ? 'real' : 'sandbox',
   });
   if (instrumentId) params.set('instrumentId', String(instrumentId));
 

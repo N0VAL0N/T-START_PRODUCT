@@ -18,11 +18,12 @@
 
 ## Что нового (3 декабря 2026)
 
-- **Реальный рынок для котировок и свечей.** `MarketDataService` и справочники T-Invest
-  теперь идут в боевой контур (`MCP_URL`/`MCP_TOKEN` или `TINVEST_MARKET_*`), а
-  `SandboxService` остаётся только для виртуальных заявок. В карточке реальной бумаги
-  виден источник данных; если реальный токен не задан, интерфейс честно предупреждает
-  о песочнице.
+- **Рыночные данные по режиму, а не «всё в прод».** В песочнице котировки, свечи,
+  справочники и расписание идут в `TINVEST_SANDBOX_URL`/`TINVEST_TOKEN`; в реальном
+  режиме клиент передаёт `market=real`, и те же методы идут в боевой контур
+  (`MCP_URL`/`MCP_TOKEN` или `TINVEST_MARKET_*`). `SandboxService` (счёт, заявки,
+  пополнение) всегда остаётся только в песочнице. Если реального токена нет,
+  реальный режим честно отдаёт `marketSource: 'sandbox'` и предупреждение.
 - **Свечи для ETF.** Резолвер знает не только акции: `TCNY`, `TPAY`, `TGLD@` и другие
   фонды находятся через `InstrumentsService/Etfs`. График может принимать `instrumentId`
   (UID из реального портфеля), поэтому свечи открываются даже для бумаг с нестандартным
@@ -173,7 +174,7 @@
 | `market.mjs` | Статус MOEX: `InstrumentsService/TradingSchedules` → `deriveScheduleStatus`; при недоступности API — `fallbackMarketStatus` (будни, 10:00–18:50 МСК) с пометкой `source='fallback'`. |
 | `mcp.mjs` | Доступ к реальному контуру: код из `MCP_ACCESS_CODE` сравнивается через `timingSafeEqual` по SHA-256, выдаётся httpOnly-cookie (`Path=/api`) на 15 минут. Без кода/секрета — fail-closed. Транспорт T-Invest — в `realAccount.mjs`. |
 | `realAccount.mjs` | **Реальный счёт только для чтения**: белый список из 4 методов (`GetAccounts`, `GetPortfolio`, `GetOperations`, `GetInstrumentBy`), нормализация счетов/портфеля/операций, TTL-кэш, безопасные коды ошибок без текста апстрима, `MCP_READ_ONLY=0`, `MCP_ACCOUNT_ID`, allowlist логинов. Токен брокера не покидает сервер. |
-| `invest.mjs` | Два контура T-Invest: `marketCall` — котировки, свечи, справочники акций/ETF и статус MOEX в боевом контуре; `investCall` — только `SandboxService` (счёт, заявки, пополнение). Резолвер поддерживает ETF через `InstrumentsService/Etfs` и прямой `instrumentId`. |
+| `invest.mjs` | Два контура T-Invest: `marketCall(method, body, source)` — котировки, свечи, справочники акций/ETF и статус MOEX; по умолчанию `source='sandbox'`, а `source='real'` идёт в боевой контур. `investCall` — только `SandboxService` (счёт, заявки, пополнение). Резолвер поддерживает ETF через `InstrumentsService/Etfs` и прямой `instrumentId`; кэши раздельные по контурам. |
 | `orders.mjs` | Логика заявок: `PENDING_CONFIRM` → `EXECUTING` → `EXECUTED`/`FAILED_TEMP`, `QUEUED` для ретраев. `sharesToLots()` пересчитывает штуки в лоты по `lot` из справочника MOEX (меньше лота → `409 LOT_TOO_SMALL`). Заявка принадлежит владельцу (`ownerKey`), чужие id → `403 ORDER_NOT_OWNED`. Перед брокером — атомарный `claim`, поэтому повтор/второй инстанс не исполнят заявку дважды. Все методы async, хранилище инжектится. |
 | `orderStore.mjs` | Хранилище заявок: `createMemoryOrderStore()` (локально/тесты) и `createDbOrderStore()` (таблица `orders` в Postgres). `list` отдаёт только `PENDING_CONFIRM`/`QUEUED`; `listRecoverable` добавляет зависшие `EXECUTING` и не раскрывает `ownerKey`. |
 | `validators.mjs` | Валидация входных данных (тикеры, лоты, направления). |
@@ -210,7 +211,7 @@
 | `POST /api/invest/order` | брокерская заявка: `{ accountId, ticker, qty? \| lots?, direction?, confirm? }`. `qty` — **штуки** (как в игре), сервер требует кратность `lot` MOEX (`409 LOT_NOT_MULTIPLE`) и кладёт в брокера число **лотов**; меньше лота → `409 LOT_TOO_SMALL`. `lots` — для AI-чата и старых клиентов. `confirm: false` только готовит заявку (`PENDING_CONFIRM`) и сохраняет её в `orders` |
 | `POST /api/invest/confirm` / `queue` / `cancel` | подтверждение/очередь/отмена заявки только своего владельца; `queue`/`cancel` без идентичности → `401 NO_IDENTITY`, чужая заявка → `403 ORDER_NOT_OWNED`. `confirm` атомарно захватывает `PENDING_CONFIRM` → `EXECUTING`, отправляет `PostSandboxOrder` с `quantity = lots` и стабильным `orderId`; таймаут оставляет `QUEUED`, а не создаёт вторую заявку |
 | Rate-limit денежных ручек | `/api/trade`, `/api/deposit`, `/api/invest/payin`, `/api/invest/order`, `/api/invest/confirm` делят одно окно `money:<владелец>` (30/мин) в таблице `rate_limits`; ответ `429 RATE_LIMITED` с `Retry-After`, при недоступной БД — `503 RATE_LIMIT_UNAVAILABLE` |
-| `GET /api/risk?tickers=…` | оценка риска отдельно от цены (90 дней свечей, серверный кэш 6 ч) — каталог не ждёт её вместе с котировкой |
+| `GET /api/risk?tickers=…` | оценка риска отдельно от цены (90 дней свечей, серверный кэш 6 ч) — каталог не ждёт её вместе с котировкой. `market=real` выбирает боевой контур, иначе песочницу |
 | `GET /api/pending` / `POST /api/pending/retry` | активные `PENDING_CONFIRM`/`QUEUED` из БД (только свои, без `ownerKey`) и повтор очереди; `retryQueued` берёт `QUEUED` и зависшие `EXECUTING` старше 2 минут, повторяя тот же `brokerRequestId` |
 
 Модель портфеля: **одна строка на тикер** `{ ticker, name, price = средняя цена покупки, qty }`.
@@ -291,7 +292,7 @@
 | `store/userStore.js` | Zustand + IndexedDB (persist): `userData`, глобальный `accountMode` (`sandbox / real`), тема, кэш котировок (`quotes`, `setQuotes`). Действия: `applyEconomy` (зеркалит ответ сервера), `applyServerState` (снимок `/api/me`: экономика + главы + `examPassed`), `updateProfile` (имя ≤ 40, био ≤ 240, аватар), `unlockExam`, `executeTrade` (локальный фолбэк без аккаунтов), `setBalance`, `completeChapter`, `syncOutfits`, `resetAccount` и др. Аналитика ограничена 50 событиями. |
 | `services/ai.js` | Клиент чата: `askAssistant(history, ctx)` → `{ text, metadata }`, `isAiConfigured()`. |
 | `api/auth.js` | Клиент аккаунтов и экономики: `register`, `login`, `logout`, `getMe`, `putState`, `trade`/`buyShares`/`sellShares` (с `clientOrderId`), `getTrades` (пагинация `beforeId`), `deposit` (в т.ч. `reason: 'quest'`), `getDepositStatus`, `requestAccountMode`. Все запросы с `credentials: 'include'`. |
-| `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval, source }`, с необязательным `instrumentId`) и бренда бумаги. Кэш котировок живёт в сторе, а не в модуле. |
+| `api/invest/quotes.js` / `candles.js` / `brand.js` | Тонкие клиенты `/api/quotes`, `/api/invest/candles` (→ `{ candles, interval, source }`, с необязательным `instrumentId`) и бренда бумаги. Все три принимают `market` (`sandbox` по умолчанию, `real` — боевой контур). Кэш котировок живёт в сторе и разделён по режиму, а не в модуле. |
 | `api/realAccount.js` | Клиент `/api/real/*`: `getRealStatus`, `getRealAccounts`, `getRealPortfolio`, `getRealOperations`. Только GET, токен брокера сюда не попадает. |
 | `api/tournament.js` | Клиент серверного турнира: `getTournament`, `addTournamentFriend`, `removeTournamentFriend`. Логин друга проверяется на сервере. |
 | `services/invest.js` | Клиент песочницы T-Invest через бэкенд: `openSandboxAccount`, `prepareBrokerOrder` (только готовит заявку), `confirmPreparedOrder` (подтверждает уже созданную), `tradeByTicker` (для обратной совместимости; `qty` — штуки, `lots` — лоты), `fetchQuotes`, `fetchRisk`, `fetchShares`, `fetchDepositLimit`, `requestDeposit`. Ошибки несут `code`/`message` с сервера (например, `LOT_TOO_SMALL`/`LOT_NOT_MULTIPLE`). |

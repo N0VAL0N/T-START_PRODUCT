@@ -243,6 +243,46 @@ async function getUserKey(req) {
   return null; // нет ключа — попросим клиента получить cookie
 }
 
+/**
+ * Доступ к боевым рыночным данным. `market=real` использует прод-токен,
+ * поэтому требует ту же сессию доступа, что и `/api/real/*`. Для песочницы
+ * проверка не нужна. Лимитер реального счёта здесь не применяем: каталог
+ * делает несколько запросов на котировки и риск, это не операции по счёту.
+ */
+async function allowRealMarket(req, res, source) {
+  if (source !== 'real') return true;
+  const auth = await mcp.authorize(req);
+  if (!auth.ok) {
+    send(res, auth.status, {
+      error: auth.code,
+      message: auth.code === 'MCP_ACCESS_REQUIRED'
+        ? 'Сначала подтверди код доступа в настройках.'
+        : 'Реальные рыночные данные недоступны.',
+    }, NO_STORE);
+    return false;
+  }
+  if (!realAccount.isUserAllowed(auth.user)) {
+    send(res, 403, {
+      error: 'REAL_ACCOUNT_NOT_ALLOWED',
+      message: 'Этот логин не входит в пилот реального счёта.',
+    }, NO_STORE);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Рыночный контур запроса: `market=real` — боевой рынок, иначе песочница.
+ * Клиент передаёт режим явно; без параметра сервер остаётся в песочнице,
+ * чтобы старые вызовы и заявки не начали неожиданно читать боевые данные.
+ */
+function marketMode(url) {
+  const raw = String(url.searchParams.get('market') || url.searchParams.get('source') || '')
+    .trim()
+    .toLowerCase();
+  return raw === 'real' ? 'real' : 'sandbox';
+}
+
 async function handler(req, res) {
   const url = new URL(req.url, `http://localhost:${config.PORT}`);
   const path = url.pathname;
@@ -279,8 +319,10 @@ async function handler(req, res) {
 
     // Статус торговой сессии MOEX (виден на всех страницах через Layout).
     if (path === '/api/market/status') {
-      const status = await invest.getMarketStatus();
-      return send(res, 200, status);
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
+      const status = await invest.getMarketStatus({ source });
+      return send(res, 200, { ...status, marketSource: invest.marketSourceFor(source) });
     }
 
     // Legacy-путь смены режима. «real» больше не включается клиентом: он лишь
@@ -509,34 +551,38 @@ async function handler(req, res) {
 
     if (path === '/api/instruments' || path === '/api/quotes' || path === '/api/invest/quotes') {
       // Упрощенная версия handleQuotes
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
       const param = url.searchParams.get('tickers');
       let tickers = [];
       if (param) {
         tickers = param.split(',').map(t => t.trim().toUpperCase()).filter(t => /^[A-Z0-9@._-]{1,32}$/.test(t)).slice(0, 24);
       } else {
-        const all = await invest.getAllShares();
+        const all = await invest.getAllShares({ source });
         tickers = all.slice(0, 24).map(s => s.ticker);
       }
       const quotes = await Promise.all(tickers.map(async (t) => {
-        try { return await invest.getQuote(t); }
-        catch { return { ticker: t, name: t, price: null, priceExact: null, change: null, riskLevel: null, riskNote: 'нет данных', marketSource: invest.marketSource }; }
+        try { return await invest.getQuote(t, { source }); }
+        catch { return { ticker: t, name: t, price: null, priceExact: null, change: null, riskLevel: null, riskNote: 'нет данных', marketSource: invest.marketSourceFor(source) }; }
       }));
-      return send(res, 200, { quotes, source: invest.marketSource });
+      return send(res, 200, { quotes, source: invest.marketSourceFor(source) });
     }
 
     // Риск отдельно от цены: 90 дней свечей на тикер не должны блокировать каталог.
     if (path === '/api/risk' || path === '/api/invest/risk') {
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
       const param = url.searchParams.get('tickers') || '';
       const tickers = param.split(',').map(t => t.trim().toUpperCase())
         .filter(t => /^[A-Z0-9@._-]{1,32}$/.test(t)).slice(0, 12);
       const risks = await Promise.all(tickers.map(async (ticker) => {
         try {
-          return { ticker, ...(await invest.getRisk(ticker)) };
+          return { ticker, ...(await invest.getRisk(ticker, { source })) };
         } catch {
           return { ticker, riskLevel: null, volatility: null, maxDrawdown: null, riskNote: 'оценка недоступна' };
         }
       }));
-      return send(res, 200, { risks });
+      return send(res, 200, { risks, source: invest.marketSourceFor(source) });
     }
 
     if (path === '/api/ai/chat' && req.method === 'POST') {
@@ -745,6 +791,8 @@ async function handler(req, res) {
 
     // Эндпоинт для свечей
     if (path === '/api/invest/candles') {
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
       let ticker = null;
       let instrumentId = null;
       try {
@@ -762,8 +810,8 @@ async function handler(req, res) {
       const to = url.searchParams.get('to');
       const interval = url.searchParams.get('interval') || 'CANDLE_INTERVAL_DAY';
       try {
-        const candles = await invest.getCandles(ticker, from, to, interval, instrumentId);
-        return send(res, 200, { candles, source: invest.marketSource });
+        const candles = await invest.getCandles(ticker, from, to, interval, instrumentId, { source });
+        return send(res, 200, { candles, source: invest.marketSourceFor(source) });
       } catch (e) {
         // Пустой период — это не 500: брокеру могли не понравиться даты.
         const status = e.message === 'INSTRUMENT_NOT_FOUND' ? 404
@@ -775,15 +823,23 @@ async function handler(req, res) {
 
     // Эндпоинт для бренда
     if (path.startsWith('/api/invest/brand/')) {
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
       const ticker = path.split('/').pop();
-      const brand = await invest.getBrand(ticker);
+      const brand = await invest.getBrand(ticker, { source });
       return send(res, 200, brand || {});
     }
 
     // Обновленный эндпоинт для списка акций (только торгуемые)
     if (path === '/api/shares') {
-      const all = await invest.getTradableShares();
-      return send(res, 200, { count: all.length, shares: all.map(s => ({ ticker: s.ticker, name: s.name, lot: s.lot, classCode: s.classCode })) });
+      const source = marketMode(url);
+      if (!(await allowRealMarket(req, res, source))) return;
+      const all = await invest.getTradableShares({ source });
+      return send(res, 200, {
+        count: all.length,
+        source: invest.marketSourceFor(source),
+        shares: all.map(s => ({ ticker: s.ticker, name: s.name, lot: s.lot, classCode: s.classCode })),
+      });
     }
     if (!path.startsWith('/api/') && serveStatic(path, res)) return;
 
@@ -804,7 +860,8 @@ if (isDirectRun) {
     console.log(`T-Start backend on port ${config.PORT}`);
     console.log(`  AI ready:     ${!!config.AI_KEY}`);
     console.log(`  Invest ready: ${!!config.INVEST_TOKEN}`);
-    console.log(`  Market data:  ${invest.marketSource} (${(() => { try { return new URL(config.MARKET_URL).host; } catch { return 'invalid URL'; } })()})`);
+    console.log(`  Market data:  sandbox (${(() => { try { return new URL(config.SANDBOX_URL).host; } catch { return 'invalid URL'; } })()})`
+      + ` | real ${invest.realMarketReady ? `(${invest.marketSource}, ${(() => { try { return new URL(config.MARKET_URL).host; } catch { return 'invalid URL'; } })()})` : '(нет токена — fallback в песочницу)'}`);
   });
 }
 

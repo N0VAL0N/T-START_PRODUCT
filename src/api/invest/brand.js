@@ -1,7 +1,12 @@
 // src/api/invest/brand.js
 
-export async function fetchBrand(ticker) {
-  const res = await fetch(`/api/invest/brand/${ticker}`);
+/**
+ * @param {string} ticker
+ * @param {'sandbox'|'real'} [market]
+ */
+export async function fetchBrand(ticker, market = 'sandbox') {
+  const params = new URLSearchParams({ market: market === 'real' ? 'real' : 'sandbox' });
+  const res = await fetch(`/api/invest/brand/${encodeURIComponent(ticker)}?${params.toString()}`);
   if (!res.ok) return null;
   return res.json();
 }
