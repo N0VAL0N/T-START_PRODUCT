@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles, Landmark, ShieldCheck, CreditCard, ShoppingCart, Globe, Fuel } from 'lucide-react';
+import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles, Landmark, CreditCard, ShoppingCart, Globe, Fuel } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
@@ -8,7 +8,6 @@ import { useMarket } from '../hooks/useMarket';
 import { useMarketStatus } from '../hooks/useMarketStatus';
 import { useAccountMode } from '../hooks/useAccountMode';
 import { useRealAccount } from '../hooks/useRealAccount';
-import AssetDetail from './AssetDetail';
 import { SECTORS, hintFor } from '../data/marketFilters';
 
 // Иконки секторов: данные хранят строковый id, чтобы не тянуть React в data/*.
@@ -62,7 +61,6 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
       : 'bg-green-500';
 
   const [isFilterOpen, setIsFilterOpen] = useState(false);
-  const [detailTicker, setDetailTicker] = useState(null);
   const done = new Set((userData?.chaptersDone || []).map(Number));
   const isUnlocked = (ch) => done.has(ch);
 
@@ -95,9 +93,6 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
               {real.portfolio ? ` В реальном портфеле: ${real.positions.length} поз.` : ''}
             </span>
           </span>
-          <Link to="/portfolio" className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700">
-            <ShieldCheck size={14} /> Открыть реальный портфель
-          </Link>
         </div>
       )}
 
@@ -253,10 +248,11 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           </div>
         ) : (
           displayStocks.map((stock) => (
-            <button
+            <Link
               key={stock.ticker}
-
-              onClick={() => { trackEvent?.(`Клик по ${stock.ticker}`); if (stock.price != null) setDetailTicker(stock.ticker); }}
+              to={`/asset/${encodeURIComponent(stock.ticker)}`}
+              onClick={() => trackEvent?.(`Клик по ${stock.ticker}`)}
+              aria-label={`Открыть карточку ${stock.ticker}`}
               className="group relative overflow-hidden w-full text-left p-4 rounded-2xl bg-white dark:bg-[#1a1a1a] border border-gray-100 dark:border-gray-800 hover:border-yellow-400/80 dark:hover:border-yellow-500/60 transition-all shadow-sm"
             >
               <div className="relative flex items-center justify-between gap-3">
@@ -296,7 +292,7 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
                   {hintFor(stock.ticker)}
                 </p>
               )}
-            </button>
+            </Link>
           ))
         )}
       </div>
@@ -312,20 +308,6 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
           <Mascot outfitId={activeOutfit} size={48} />
         </button>
       </div>
-
-
-      {/* Модалка карточки акции (AssetDetail) поверх навигации */}
-      {detailTicker && (
-        <div className="fixed inset-0 z-[100] overflow-y-auto bg-gray-50 dark:bg-[#0a0a0a]">
-          <AssetDetail
-            ticker={detailTicker}
-            userData={userData}
-            activeOutfit={activeOutfit}
-            onClose={() => setDetailTicker(null)}
-          />
-        </div>
-      )}
-
     </div>
   );
 }

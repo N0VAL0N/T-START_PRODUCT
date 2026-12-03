@@ -1,7 +1,5 @@
-import { useNavigate } from 'react-router-dom';
-import { ArrowRight, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useRealAccount } from '../hooks/useRealAccount';
-import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccountBadge from '../components/real/RealAccountBadge';
 import RealAccountGate from '../components/real/RealAccountGate';
 import RealAccountSummary from '../components/real/RealAccountSummary';
@@ -11,7 +9,6 @@ import RealOperationsList from '../components/real/RealOperationsList';
 // Главная в режиме реального счёта: только чтение. Никаких пополнений,
 // целей, нарядов и кнопок сделок — они остаются в виртуальном контуре.
 export default function RealDashboard() {
-  const navigate = useNavigate();
   const {
     status,
     accounts,
@@ -34,7 +31,6 @@ export default function RealDashboard() {
           <p className="mt-1 text-sm text-gray-500">Реальный счёт брокера. Только просмотр.</p>
         </div>
         <div className="flex items-center gap-2">
-          <PortfolioModeSwitch navigateOnChange={false} />
           <button
             type="button"
             onClick={reload}
@@ -72,14 +68,6 @@ export default function RealDashboard() {
             />
             <RealOperationsList operations={operations.slice(0, 5)} />
           </div>
-
-          <button
-            type="button"
-            onClick={() => navigate('/portfolio')}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-yellow-400 py-3 text-sm font-bold text-black transition-colors hover:bg-yellow-500"
-          >
-            Открыть реальный портфель <ArrowRight size={16} />
-          </button>
         </div>
       </RealAccountGate>
     </div>

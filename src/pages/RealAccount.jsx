@@ -1,7 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useRealAccount } from '../hooks/useRealAccount';
-import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccountBadge from '../components/real/RealAccountBadge';
 import RealAccountGate from '../components/real/RealAccountGate';
 import RealAccountSummary from '../components/real/RealAccountSummary';
@@ -55,9 +54,6 @@ export default function RealAccount() {
           >
             <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
           </button>
-        </div>
-        <div className="mt-4">
-          <PortfolioModeSwitch value="real" />
         </div>
       </header>
 

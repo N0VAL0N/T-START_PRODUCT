@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Trophy, TrendingUp, TrendingDown, ShieldCheck, Gamepad2 } from 'lucide-react';
 import { useRealAccount } from '../hooks/useRealAccount';
 import { useQuotes } from '../hooks/useQuotes';
-import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccountBadge from '../components/real/RealAccountBadge';
 import RealAccountGate from '../components/real/RealAccountGate';
 import RealAccountSummary from '../components/real/RealAccountSummary';
@@ -81,7 +80,12 @@ export default function RealTournament() {
                   Переключись в песочницу, чтобы добавить друзей по логину и соревноваться виртуальными портфелями.
                 </p>
                 <div className="mt-3">
-                  <PortfolioModeSwitch navigateOnChange={false} />
+                  <Link
+                    to="/settings"
+                    className="inline-flex items-center rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-amber-600"
+                  >
+                    Переключить режим в настройках
+                  </Link>
                 </div>
               </div>
             </div>

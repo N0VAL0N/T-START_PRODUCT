@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, TrendingUp, TrendingDown, Plus, Loader2, Briefcase } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import RiskPill from '../components/ui/RiskPill';
-import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
 import RealAccount from './RealAccount';
 import { useUserStore } from '../store/userStore';
 import { useQuotes } from '../hooks/useQuotes';
@@ -55,9 +54,6 @@ function SandboxPortfolio({ userData }) {
           </button>
           <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Портфель</h1>
           {loading && <Loader2 size={16} className="animate-spin text-yellow-500" />}
-        </div>
-        <div className="mt-4">
-          <PortfolioModeSwitch />
         </div>
       </header>
 
