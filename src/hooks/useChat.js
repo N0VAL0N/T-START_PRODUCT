@@ -16,6 +16,11 @@ const nextMsgId = () => `${Date.now()}-${__msgSeq++}`;
 
 const WANTS_STOCKS_RE = /куп|рубл|акци|вложить|лот/i;
 
+// Приветствие — часть продукта, а не заглушка. В реальном режиме сразу
+// проговариваем, что сделки через T-Start отключены.
+const CHAT_GREETING = 'Привет! Я **Ти-Стартик** — помощник по инвестициям и приложению T-Start. Помогу разобраться с акциями, рисками и тем, где что находится. Спроси, например: «Расскажи про SBER» или «Где посмотреть портфель?».';
+const CHAT_GREETING_REAL = `${CHAT_GREETING} Сейчас открыт реальный счёт: сделки через T-Start отключены, я только объясняю данные.`;
+
 export function useChat({ userData, executeTrade, onTrade, readOnly = false, trackEvent, open = true }) {
   // Единая точка сделки — App.tradeAction, который ходит в серверный /api/trade.
   // executeTrade оставлен для обратной совместимости (только покупка).
@@ -23,8 +28,8 @@ export function useChat({ userData, executeTrade, onTrade, readOnly = false, tra
     (side === 'sell' ? Promise.resolve({ ok: false, message: 'Продажа недоступна.' })
       : executeTrade?.(stock, stock?.price, qty)));
   const activeOutfit = useUserStore((s) => s.userData?.activeOutfit);
-  const [messages, setMessages] = useState([
-    { id: 1, sender: 'ai', type: 'text', text: 'Привет! Я **Ти-Стартик**. Помогу разобраться с акциями и рисками. Спроси, например: «Расскажи про SBER» или «Хочу взять 1 лот GAZP».' },
+  const [messages, setMessages] = useState(() => [
+    { id: 1, sender: 'ai', type: 'text', text: readOnly ? CHAT_GREETING_REAL : CHAT_GREETING },
   ]);
   const [isThinking, setIsThinking] = useState(false);
   // Защита от двойного клика по «Подтвердить»: id заявки уже в полёте.
@@ -180,7 +185,7 @@ export function useChat({ userData, executeTrade, onTrade, readOnly = false, tra
       note = ' (брокерская песочница не подключена — сделка только в T-Start).';
     }
     const unit = Number(res?.price) || Number(stock.price) || 0;
-    pushAiText(`✅ Сделка совершена: ${count} шт. **${stock.ticker}** по ~${unit} ₽.${note}`);
+    pushAiText(`Сделка совершена: ${count} шт. **${stock.ticker}** по ~${unit} ₽.${note}`);
   };
 
   // --- Подтверждение заявки из metadata (без требования регистрации) ---
@@ -205,7 +210,7 @@ export function useChat({ userData, executeTrade, onTrade, readOnly = false, tra
       // повтор того же подтверждения не спишет деньги второй раз.
       const eco = await runTrade({ ticker: order.ticker, name: order.ticker, priceExact: estUnit }, shares, side, order.id);
       if (eco && eco.ok === false) {
-        pushAiText(`❌ Заявку **${order.id}** не исполнил: ${eco.message}`);
+        pushAiText(`Не вышло: заявку **${order.id}** не исполнил: ${eco.message}`);
         return;
       }
       trackEvent?.(`Сделка в песочнице ${order.ticker} x${shares}`);
@@ -217,7 +222,7 @@ export function useChat({ userData, executeTrade, onTrade, readOnly = false, tra
           accountId = await openSandboxAccount();
           useUserStore.getState().setSandboxAccountId(accountId);
         } catch (e) {
-          pushAiText(`✅ Сделка в T-Start прошла. Брокерская песочница недоступна (${e.message}).`);
+          pushAiText(`Сделка в T-Start прошла. Брокерская песочница недоступна (${e.message}).`);
           return;
         }
       }
@@ -225,14 +230,14 @@ export function useChat({ userData, executeTrade, onTrade, readOnly = false, tra
       try {
         const r = await confirmPreparedOrder(accountId, order.id);
         if (r.executed) {
-          pushAiText(`✅ Заявка **${order.id}** исполнена: ${side === 'buy' ? 'куплено' : 'продано'} ${shares} шт. ${order.ticker}.`);
+          pushAiText(`Заявка **${order.id}** исполнена: ${side === 'buy' ? 'куплено' : 'продано'} ${shares} шт. ${order.ticker}.`);
         } else if (r.outcomeUnknown) {
           pushAiText(`Заявку **${order.id}** брокер не подтвердил вовремя. Повторная отправка использует тот же ключ идемпотентности; автоматической очереди нет.`);
         } else {
           pushAiText(`Заявку **${order.id}** брокер отклонил (${r.reason || 'без причины'}). Сделка в T-Start уже проведена; повтори брокерскую операцию позже.`);
         }
       } catch (e) {
-        pushAiText(`✅ Сделка в T-Start прошла. Брокерская заявка не подтверждена (${e.message}); второй раз её не создаём.`);
+        pushAiText(`Сделка в T-Start прошла. Брокерская заявка не подтверждена (${e.message}); второй раз её не создаём.`);
       }
     } finally {
       confirmingRef.current.delete(order.id);

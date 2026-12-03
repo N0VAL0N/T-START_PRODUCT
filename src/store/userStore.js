@@ -414,9 +414,13 @@ export const useUserStore = create(
       equipOutfit: (outfitId) =>
         set((s) => {
           if (!s.userData) return s;
-          const unlocked = s.userData.unlockedOutfits || initialOutfits();
+          // Проверяем по актуальным достижениям: снимок unlockedOutfits мог
+          // отстать, если награда пришла с сервера или из другой вкладки.
+          const { unlocked } = computeUnlocked(s.userData);
           if (!unlocked.includes(outfitId)) return s;
-          return { userData: { ...s.userData, activeOutfit: outfitId } };
+          return {
+            userData: { ...s.userData, activeOutfit: outfitId, unlockedOutfits: unlocked },
+          };
         }),
 
       // Пересчитать открытые наряды по достижениям и вернуть список новых.

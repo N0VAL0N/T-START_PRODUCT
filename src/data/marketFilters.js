@@ -28,22 +28,23 @@ export const RU_TICKERS = new Set([
   'PHOR', 'IRAO', 'FEES', 'HYDR', 'FLOT', 'UPRO', 'MSNG', 'RTKM', 'CBOM',
 ]);
 
-// Секторы — «человеческие» названия + наборы тикеров + иконка (эмодзи).
+// Секторы — «человеческие» названия + наборы тикеров + имя иконки lucide.
+// Эмодзи не используем: на разных ОС они выглядят по-разному и ломают сетку.
 export const SECTORS = [
   {
-    id: 'banks', label: 'Банки и карты', emoji: '💳',
+    id: 'banks', label: 'Банки и карты', icon: 'card',
     tickers: ['SBER', 'SBERP', 'VTBR', 'T', 'CBOM'],
   },
   {
-    id: 'food', label: 'Еда и магазины', emoji: '🛒',
+    id: 'food', label: 'Еда и магазины', icon: 'cart',
     tickers: ['MGNT', 'MAGN', 'FIVE', 'LENT', 'BELU', 'CHER'],
   },
   {
-    id: 'internet', label: 'Интернет и сервисы', emoji: '🌐',
+    id: 'internet', label: 'Интернет и сервисы', icon: 'globe',
     tickers: ['YNDX', 'OZON', 'VKCO', 'POSI', 'T', 'MOEX'],
   },
   {
-    id: 'oil', label: 'Нефть и газ', emoji: '🛢️',
+    id: 'oil', label: 'Нефть и газ', icon: 'fuel',
     tickers: ['GAZP', 'LKOH', 'ROSN', 'TATN', 'NVTK', 'SNGS', 'SNGSP'],
   },
 ];

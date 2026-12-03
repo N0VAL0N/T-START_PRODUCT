@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles, Landmark, ShieldCheck } from 'lucide-react';
+import { Search, AlertTriangle, Loader2, ArrowUpRight, ArrowDownRight, Minus, X, Filter, Lock, Sparkles, Landmark, ShieldCheck, CreditCard, ShoppingCart, Globe, Fuel } from 'lucide-react';
 import { fmtPrice, fmtChange } from '../utils/format';
 import Mascot from '../components/Mascot';
 import RiskPill from '../components/ui/RiskPill';
@@ -10,6 +10,14 @@ import { useAccountMode } from '../hooks/useAccountMode';
 import { useRealAccount } from '../hooks/useRealAccount';
 import AssetDetail from './AssetDetail';
 import { SECTORS, hintFor } from '../data/marketFilters';
+
+// Иконки секторов: данные хранят строковый id, чтобы не тянуть React в data/*.
+const SECTOR_ICONS = {
+  card: CreditCard,
+  cart: ShoppingCart,
+  globe: Globe,
+  fuel: Fuel,
+};
 
 const PRESETS = [
   { id: 'first_time', label: 'Для первого раза', hint: 'Самые понятные бумаги: бизнес, который ты видишь каждый день.' },
@@ -168,6 +176,7 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
         {SECTORS.map((s) => {
           const unlocked = isUnlocked(1);
           const active = sector === s.id;
+          const Icon = SECTOR_ICONS[s.icon];
           return (
             <button
               key={s.id}
@@ -177,7 +186,9 @@ export default function Market({ onOpenChat, trackEvent, userData, activeOutfit 
               }}
               className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 transition-all ${active ? 'bg-yellow-400 text-black' : unlocked ? 'bg-white dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-300 border border-gray-100 dark:border-gray-800' : 'bg-gray-100 dark:bg-[#151515] text-gray-400 cursor-not-allowed'}`}
             >
-              {!unlocked && <Lock size={10} />} {s.emoji} {s.label}
+              {!unlocked && <Lock size={10} />}
+              {Icon ? <Icon size={13} /> : null}
+              {s.label}
             </button>
           );
         })}

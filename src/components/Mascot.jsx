@@ -16,6 +16,10 @@ export default function Mascot({ outfitId, size = 64, className = '' }) {
       <img
         src={outfit.image}
         alt={outfit.name}
+        width={typeof size === 'number' ? size : undefined}
+        height={typeof size === 'number' ? size : undefined}
+        loading="lazy"
+        decoding="async"
         className="w-full h-full object-contain"
         draggable={false}
         onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}

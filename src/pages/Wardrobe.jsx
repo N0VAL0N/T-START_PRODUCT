@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Lock, Sparkles, ArrowLeft, Trophy } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { OUTFITS, resolveOutfit, unlockLabel } from '../data/outfits';
+import { OUTFITS, computeUnlocked, resolveOutfit, unlockLabel } from '../data/outfits';
 import { useUserStore } from '../store/userStore';
 import Mascot from '../components/Mascot';
 
@@ -16,7 +16,9 @@ export default function Wardrobe() {
   const trackEvent = useUserStore((s) => s.trackEvent);
 
   const activeOutfitId = userData?.activeOutfit || 'default';
-  const unlockedIds = Array.isArray(userData?.unlockedOutfits) ? userData.unlockedOutfits : ['default'];
+  // Показываем наряды по актуальным достижениям, а не только по старому
+  // снимку unlockedOutfits: сервер и стор могли ещё не синхронизироваться.
+  const unlockedIds = useMemo(() => computeUnlocked(userData).unlocked, [userData]);
 
   const [selectedOutfit, setSelectedOutfit] = useState(activeOutfitId);
   const currentOutfit = resolveOutfit(selectedOutfit);
@@ -126,16 +128,6 @@ export default function Wardrobe() {
             >
               <div className={`w-20 h-20 mb-2 relative ${!isUnlocked ? 'grayscale' : ''}`}>
                 <Mascot outfitId={outfit.id} size={80} />
-                {/* Бейдж наряда рисуем отдельно (только для открытых, кроме базового). */}
-                {isUnlocked && outfit.badge && outfit.id !== 'default' && (
-                  <span
-                    className="absolute -bottom-1 -right-1 leading-none select-none drop-shadow"
-                    style={{ fontSize: 22 }}
-                    aria-hidden="true"
-                  >
-                    {outfit.badge}
-                  </span>
-                )}
                 {!isUnlocked && (
                   <div className="absolute inset-0 flex items-center justify-center bg-black/40 rounded-xl backdrop-blur-sm">
                     <Lock className="text-white w-6 h-6" />

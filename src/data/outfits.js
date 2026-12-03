@@ -9,7 +9,8 @@
 const CUBE_DIR = `${import.meta.env.BASE_URL}assets/cube`;
 const png = (id) => `${CUBE_DIR}/cube-${id}.png`;
 
-// badge — декоративный оверлей (эмодзи), accent — цвет подсветки плашки.
+// accent — цвет подсветки плашки. Наряд показываем только PNG-картинкой,
+// без эмодзи-оверлеев: они по-разному выглядят на платформах.
 export const OUTFITS = [
   {
     id: 'default',
@@ -17,7 +18,6 @@ export const OUTFITS = [
     desc: 'Стартовый вид. С этого всё начинается.',
     image: png('default'),
     accent: 'from-yellow-300 to-yellow-500',
-    badge: '⭐',
     unlock: { type: 'always', label: 'Доступен по умолчанию' },
   },
   {
@@ -26,7 +26,6 @@ export const OUTFITS = [
     desc: 'Плащ и уверенность. За первый шаг в путешествии.',
     image: png('hero'),
     accent: 'from-red-400 to-orange-500',
-    badge: '🦸',
     unlock: { type: 'chapter', chapterId: 1, label: 'Пройди главу 1 «Тайна первого счёта»' },
   },
   {
@@ -35,7 +34,6 @@ export const OUTFITS = [
     desc: 'Строгий костюм стратега. За первую сделку.',
     image: png('trader'),
     accent: 'from-emerald-400 to-teal-500',
-    badge: '📈',
     unlock: { type: 'deals', min: 1, label: 'Соверши первую сделку' },
   },
   {
@@ -44,7 +42,6 @@ export const OUTFITS = [
     desc: 'Тёплая шапка и шарф. Собери портфель на 500 ₽.',
     image: png('winter'),
     accent: 'from-sky-400 to-blue-600',
-    badge: '🧣',
     unlock: { type: 'portfolio', min: 500, label: 'Собери портфель на сумму от 500 ₽' },
   },
   {
@@ -53,7 +50,6 @@ export const OUTFITS = [
     desc: 'Пройди все главы путешествия.',
     image: png('smart'),
     accent: 'from-violet-400 to-purple-600',
-    badge: '🤓',
     unlock: { type: 'chaptersCount', min: 3, label: 'Пройди все 3 главы путешествия' },
   },
   {
@@ -62,7 +58,6 @@ export const OUTFITS = [
     desc: 'Золотая корона лидера. Победи в Дружеском вызове.',
     image: png('champion'),
     accent: 'from-amber-300 to-yellow-500',
-    badge: '👑',
     unlock: { type: 'tournamentWin', label: 'Победи в соревновании (1-е место)' },
   },
 ];
@@ -112,7 +107,10 @@ export function isOutfitUnlocked(outfit, userData) {
  * Возвращает { unlocked: string[], newlyUnlocked: string[] }.
  */
 export function computeUnlocked(userData) {
-  const stored = Array.isArray(userData?.unlockedOutfits) ? userData.unlockedOutfits : [];
+  // Старые/серверные снимки могут содержать удалённый наряд: не показываем
+  // его в гардеробе и не раздуваем счётчик «открыто N из M».
+  const stored = (Array.isArray(userData?.unlockedOutfits) ? userData.unlockedOutfits : [])
+    .filter((id) => OUTFIT_BY_ID.has(id));
   const set = new Set([...initialOutfits(), ...stored]);
   const newlyUnlocked = [];
   for (const o of OUTFITS) {

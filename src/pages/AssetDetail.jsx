@@ -11,6 +11,8 @@ import StockExam from '../components/StockExam';
 import { useUserStore } from '../store/userStore';
 import { useAccountMode } from '../hooks/useAccountMode';
 import { useRealAccount } from '../hooks/useRealAccount';
+import RealAccountBadge from '../components/real/RealAccountBadge';
+import { fmtMoney } from '../components/real/format';
 import { submitExam } from '../api/auth';
 import { fetchRisk } from '../services/invest';
 import { fetchQuotes } from '../api/invest/quotes';
@@ -108,7 +110,7 @@ const CandleChart = ({ data, interval }) => {
   return <div ref={chartContainerRef} className="w-full" style={{ height: 220 }} />;
 };
 
-// Заглушка для ещё закрытых блоков. Экзамен — единственная проверка: главы
+// Плашка для ещё закрытых блоков. Экзамен — единственная проверка: главы
 // путешествия больше не открывают блоки по номерам, они нужны, чтобы выучить тему.
 function LockedNotice({ onOpen, title = 'Откроется после экзамена по акции', subtitle = 'Пройди мини-тест без ошибок — откроются все блоки и кнопки торговли.' }) {
   return (
@@ -143,16 +145,55 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
   const companyUnlocked = unlocked;
   const buyUnlocked = unlocked && !isReal;
   const sellUnlocked = unlocked && !isReal;
-  const realQty = useMemo(() => real.positions.reduce(
-    (sum, p) => (String(p.ticker || '').toUpperCase() === ticker ? sum + (Number(p.quantity) || 0) : sum),
-    0,
-  ), [real.positions, ticker]);
+  const realPosition = useMemo(
+    () => real.positions.find((p) => String(p.ticker || '').toUpperCase() === ticker) || null,
+    [real.positions, ticker],
+  );
+  const realQty = useMemo(
+    () => (realPosition ? Number(realPosition.quantity) || 0 : 0),
+    [realPosition],
+  );
   const ownedQty = isReal ? realQty : holdingQty(userData?.portfolioStocks, ticker);
 
+  // Если по реальной бумаге нет котировки в формате MOEX (например, фонд или
+  // облигация с другим тикером), карточка всё равно должна открыться: берём
+  // название/цену из брокерского портфеля. Песочница сюда не подмешивается.
+  const realStock = useMemo(() => {
+    if (!realPosition) return null;
+    const current = Number(realPosition.currentPrice);
+    const avg = Number(realPosition.averagePrice);
+    const value = Number(realPosition.value);
+    const qty = Number(realPosition.quantity) || 0;
+    const fromValue = value > 0 && qty > 0 ? value / qty : 0;
+    const price = current > 0 ? current : (avg > 0 ? avg : fromValue);
+    if (!(price > 0)) return null;
+    return {
+      ticker,
+      name: realPosition.name || ticker,
+      price,
+      priceExact: price,
+      change: null,
+      lot: Math.max(1, Math.floor(Number(realPosition.lot) || 1)),
+      currency: realPosition.currency || 'rub',
+      realOnly: true,
+    };
+  }, [realPosition, ticker]);
   // Котировка уже могла быть загружена на Маркете — открываем карточку мгновенно.
   const cachedQuote = useUserStore((s) => s.quotes[ticker]);
 
   const [stock, setStock] = useState(cachedQuote?.price != null ? cachedQuote : null);
+  // В реальном режиме показываем брокерскую позицию, даже если биржевой
+  // котировки по этому тикеру нет. В песочнице fallback не применяется.
+  // Пустой ответ котировок (`price: null`) — не повод показывать «—»,
+  // если бумага реально лежит на счёте: берём цену из брокерской позиции.
+  const hasQuote = stock && (Number(stock.priceExact ?? stock.price) > 0 || stock.change != null);
+  const viewStock = isReal
+    ? (hasQuote ? stock : (realStock || (real.accessError ? null : stock)))
+    : stock;
+  const currency = String(viewStock?.currency || 'rub').toUpperCase();
+  const displayPrice = (value) => (isReal && currency !== 'RUB'
+    ? fmtMoney(value, currency)
+    : fmtPrice(value));
   const [candles, setCandles] = useState(null);
   const [candleInterval, setCandleInterval] = useState('CANDLE_INTERVAL_DAY');
   const [candleMeta, setCandleMeta] = useState(null);
@@ -239,10 +280,27 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
     setTimeframe(tf);
   };
 
-  if (!stock && !stockLoaded) {
+  if (isReal && real.loading && !hasQuote) {
     return <div className="min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" /></div>;
   }
-  if (!stock) return <div className="min-h-screen flex items-center justify-center">Акция не найдена</div>;
+  if (!viewStock && !stockLoaded) {
+    return <div className="min-h-screen flex items-center justify-center"><Loader2 className="animate-spin" /></div>;
+  }
+  if (!viewStock) {
+    // В реальном режиме не показываем «акция не найдена» без объяснения:
+    // возможно, просто не подтверждён доступ к брокерскому счёту.
+    if (isReal && real.accessError) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-sm text-gray-600 dark:text-gray-300">Нет доступа к реальному счёту — карточку бумаги открыть нельзя.</p>
+          <Link to="/settings" className="text-sm font-bold text-yellow-600 underline dark:text-yellow-500">
+            Ввести код доступа
+          </Link>
+        </div>
+      );
+    }
+    return <div className="min-h-screen flex items-center justify-center">Акция не найдена</div>;
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-[#0a0a0a] pb-24">
@@ -251,9 +309,12 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         <button onClick={() => (onClose ? onClose() : navigate(-1))} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
           <ChevronLeft size={24} className="text-gray-900 dark:text-white" />
         </button>
-        <div className="flex-1">
-          <h1 className="text-lg font-bold text-gray-900 dark:text-white">{stock.name || stock.ticker}</h1>
-          <p className="text-xs text-gray-500">{stock.ticker}</p>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-lg font-bold text-gray-900 dark:text-white">{viewStock.name || viewStock.ticker}</h1>
+          <p className="flex items-center gap-2 text-xs text-gray-500">
+            <span className="truncate">{viewStock.ticker}</span>
+            {isReal ? <RealAccountBadge className="shrink-0" /> : null}
+          </p>
         </div>
         <MarketStatusPill />
       </header>
@@ -261,11 +322,11 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
       <div className="max-w-3xl mx-auto px-4">
         {/* Блок 1: Цена и Изменение */}
         <div className="flex items-baseline gap-2 mb-2 mt-4">
-          <span className="text-4xl font-bold text-gray-900 dark:text-white">{fmtPrice(stock.price)}</span>
-          {stock.change != null && (
-            <span className={`text-sm font-medium flex items-center gap-1 ${stock.change >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-              {stock.change >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
-              {fmtChange(stock.change)} сегодня
+          <span className="text-4xl font-bold text-gray-900 dark:text-white">{displayPrice(viewStock.price)}</span>
+          {viewStock.change != null && (
+            <span className={`text-sm font-medium flex items-center gap-1 ${viewStock.change >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+              {viewStock.change >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+              {fmtChange(viewStock.change)} сегодня
             </span>
           )}
         </div>
@@ -293,14 +354,14 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           </div>
         )}
 
-        {/* Блок 2: Риск (заглушка) */}
+        {/* Блок 2: Оценка риска по волатильности и просадке */}
                 {riskUnlocked ? (
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between">
               <span className="text-xs text-gray-500">Оценка риска</span>
-              <RiskPill level={stock.riskLevel} />
+              <RiskPill level={viewStock.riskLevel} />
             </div>
-            {stock.riskNote && <p className="text-xs text-gray-500 mt-2">{stock.riskNote}</p>}
+            {viewStock.riskNote && <p className="text-xs text-gray-500 mt-2">{viewStock.riskNote}</p>}
           </div>
         ) : (
           <LockedNotice onOpen={() => setExamOpen(true)} />
@@ -368,7 +429,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
                 <p className="text-lg font-bold text-gray-900 dark:text-white">
                   {ownedQty} шт.
                 </p>
-                <p className="text-sm text-green-500">Стоимость: {fmtPrice(stock.price * ownedQty)}</p>
+                <p className="text-sm text-green-500">Стоимость: {displayPrice(viewStock.price * ownedQty)}</p>
               </>
             ) : (
               <p className="text-sm text-gray-500">
@@ -385,7 +446,7 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
           <div className="mb-6 p-4 rounded-2xl bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800">
             <h3 className="font-bold text-gray-900 dark:text-white mb-2">О компании</h3>
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              {brand?.description || stock.name || 'Описание недоступно'}
+              {brand?.description || viewStock.name || 'Описание недоступно'}
             </p>
           </div>
         ) : (
@@ -407,12 +468,12 @@ export default function AssetDetail({ userData, activeOutfit, ticker: tickerProp
         ) : (
           <div className="flex gap-3 mt-8">
             {buyUnlocked && (
-              <button onClick={() => { onClose?.(); navigate(`/buy/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+              <button onClick={() => { onClose?.(); navigate(`/buy/${viewStock.ticker}`); }} className="flex-1 bg-gradient-to-r from-yellow-400 to-orange-500 text-black font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
                 Купить
               </button>
             )}
             {sellUnlocked && (
-              <button onClick={() => { onClose?.(); navigate(`/sell/${stock.ticker}`); }} className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
+              <button onClick={() => { onClose?.(); navigate(`/sell/${viewStock.ticker}`); }} className="flex-1 bg-gradient-to-r from-red-500 to-pink-500 text-white font-bold py-4 rounded-2xl hover:brightness-110 transition-all shadow-lg">
                 Продать
               </button>
             )}

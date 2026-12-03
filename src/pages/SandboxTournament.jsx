@@ -126,11 +126,21 @@ export default function SandboxTournament({ userData, trackEvent }) {
     };
   }, [usingServer, input, serverFriendsKey]);
 
+  // Фильтруем ещё и на клиенте: если сервер старой версии вернул весь список,
+  // поиск всё равно должен сужать выдачу, а не показывать всех подряд.
+  const visibleUsers = useMemo(() => {
+    const q = input.trim().toLowerCase();
+    if (!q) return userResults;
+    return userResults.filter((u) => String(u.username || '').toLowerCase().includes(q));
+  }, [input, userResults]);
+
   const exactUser = useMemo(() => {
     const name = input.trim().toLowerCase();
     if (!name) return null;
-    return userResults.find((u) => u.username.toLowerCase() === name) || null;
-  }, [input, userResults]);
+    return visibleUsers.find((u) => String(u.username || '').toLowerCase() === name) || null;
+  }, [input, visibleUsers]);
+
+  const foundUsers = input.trim() ? visibleUsers.length : usersTotal;
 
   const myReturn = useMemo(() => {
     if (!stocks.length) return userData.profitability || 0;
@@ -205,8 +215,18 @@ export default function SandboxTournament({ userData, trackEvent }) {
     const name = input.trim();
     if (name.length < 2 || busy) return;
     if (usingServer) {
-      if (!exactUser || exactUser.isFriend) return;
-      await addFriendByName(exactUser.username);
+      if (exactUser?.isFriend) {
+        setFriendError('Этот пользователь уже участвует в твоём турнире.');
+        return;
+      }
+      // Enter без точного совпадения не должен молча ничего не делать:
+      // если найден ровно один вариант — добавляем его, иначе просим выбрать.
+      const target = exactUser || (visibleUsers.length === 1 ? visibleUsers[0] : null);
+      if (!target) {
+        setFriendError('Выбери пользователя из списка ниже или уточни логин.');
+        return;
+      }
+      await addFriendByName(target.username);
       return;
     }
     await addFriendByName(name);
@@ -286,11 +306,14 @@ export default function SandboxTournament({ userData, trackEvent }) {
         <p className="mb-2 flex items-center gap-1 text-xs font-bold text-gray-500">
           {usingServer ? 'Твой логин' : 'Твой инвайт-код'}
         </p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <code className="min-w-0 flex-1 truncate rounded-xl bg-gray-100 px-3 py-2 text-sm font-bold tracking-wider text-gray-900 dark:bg-gray-800 dark:text-white">
+        <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+          <code
+            title={serverUser?.username || myCode}
+            className="block w-full min-w-0 truncate rounded-xl bg-gray-100 px-3 py-2 text-sm font-bold tracking-wider text-gray-900 dark:bg-gray-800 dark:text-white sm:flex-1"
+          >
             {serverUser?.username || myCode}
           </code>
-          <button onClick={copyCode} className="flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-bold text-black transition-colors hover:bg-yellow-500 sm:w-auto">
+          <button type="button" onClick={copyCode} className="flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-bold text-black transition-colors hover:bg-yellow-500 sm:w-auto">
             {copied ? <><Check size={16} /> Ок</> : <><Copy size={16} /> Копировать</>}
           </button>
         </div>
@@ -306,7 +329,7 @@ export default function SandboxTournament({ userData, trackEvent }) {
               <Search size={14} className="shrink-0" /> Найти пользователя
             </p>
             <span className="shrink-0 text-[11px] text-gray-400">
-              {usersLoading ? 'Ищем…' : input.trim() ? `Найдено: ${usersTotal}` : `Всего: ${usersTotal}`}
+              {usersLoading ? 'Ищем…' : input.trim() ? `Найдено: ${foundUsers}` : `Всего: ${foundUsers}`}
             </span>
           </div>
           <div className="relative min-w-0">
@@ -316,6 +339,9 @@ export default function SandboxTournament({ userData, trackEvent }) {
               onChange={(e) => { setInput(e.target.value); setFriendError(''); }}
               placeholder="Логин в T-Start"
               aria-label="Поиск пользователя по логину"
+              maxLength={40}
+              autoComplete="off"
+              spellCheck={false}
               className="w-full rounded-xl border border-gray-200 bg-gray-50 py-3 pl-9 pr-10 text-sm text-gray-900 outline-none focus:border-yellow-400 dark:border-gray-800 dark:bg-[#121212] dark:text-white"
             />
             {input ? (
@@ -331,12 +357,12 @@ export default function SandboxTournament({ userData, trackEvent }) {
           </p>
           {usersError ? <p className="mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-500">{usersError}</p> : null}
           <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
-            {usersLoading && !userResults.length ? (
+            {usersLoading && !visibleUsers.length ? (
               <div className="flex items-center gap-2 rounded-xl bg-gray-50 p-3 text-xs text-gray-500 dark:bg-white/5">
                 <Loader2 size={14} className="animate-spin" /> Загружаем пользователей…
               </div>
             ) : null}
-            {userResults.map((u) => {
+            {visibleUsers.map((u) => {
               const isAdding = busyName.toLowerCase() === u.username.toLowerCase();
               return (
                 <div key={u.username} className="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50 p-2.5 dark:border-gray-800 dark:bg-[#121212]">
@@ -353,7 +379,7 @@ export default function SandboxTournament({ userData, trackEvent }) {
                 </div>
               );
             })}
-            {!usersLoading && !userResults.length ? (
+            {!usersLoading && !visibleUsers.length ? (
               <p className="rounded-xl bg-gray-50 p-3 text-xs text-gray-500 dark:bg-white/5">
                 {input.trim() ? 'Пользователи не найдены.' : 'Пока нет других зарегистрированных пользователей.'}
               </p>
@@ -366,6 +392,8 @@ export default function SandboxTournament({ userData, trackEvent }) {
             value={input}
             onChange={(e) => { setInput(e.target.value); setFriendError(''); }}
             placeholder="Имя друга или инвайт-код"
+            maxLength={40}
+            autoComplete="off"
             className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white p-3 text-sm text-gray-900 outline-none focus:border-yellow-400 dark:border-gray-800 dark:bg-[#1e1e1e] dark:text-white"
           />
           <button type="submit" disabled={input.trim().length < 2 || busy} className="flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-yellow-400 px-4 py-3 text-sm font-bold text-black transition-colors hover:bg-yellow-500 disabled:opacity-50 sm:w-auto">
@@ -377,7 +405,11 @@ export default function SandboxTournament({ userData, trackEvent }) {
       {friendError ? <p className="mb-4 rounded-xl bg-red-500/10 p-3 text-xs text-red-500">{friendError}</p> : null}
 
 
-      <h3 className="mb-3 text-lg font-bold text-gray-900 dark:text-white">Участники ({leaderboard.length})</h3>
+      <h3 className="mb-1 text-lg font-bold text-gray-900 dark:text-white">Участники ({leaderboard.length})</h3>
+      <p className="mb-3 text-[11px] leading-relaxed text-gray-400">
+        Другие участники видят только логин, дневную доходность виртуального портфеля и число позиций.
+        Реальный счёт, суммы сделок и брокерские данные в турнир не передаются.
+      </p>
       <div className="space-y-2">
         {leaderboard.map((user) => (
           <div
