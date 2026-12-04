@@ -350,6 +350,22 @@ npm start                     # http://localhost:8787 — API и dist/ на од
 контур остаются выключенными (fail-closed), а песочница работает в локальном
 fallback-режиме.
 
+### Резервная переносимая сборка
+
+Если внешний стенд или Vercel недоступен, можно собрать zip, который запускается
+на любой машине с Node.js 20+ без установки зависимостей и без VPN:
+
+```bash
+npm run release:portable
+```
+
+Скрипт `scripts/make-portable-release.mjs` собирает свежий `dist/`, кладёт в
+архив `server/`, публичные `certs/`, production-`node_modules/` и скрипты
+`start.cmd` / `start.sh`. Архив появляется в
+`release/t-start-product-<дата>-portable.zip`, рядом лежит SHA-256. `.env` в
+архив не попадает: его нужно передать отдельно. Без `.env` приложение
+поднимается в fallback-режиме.
+
 Если Vercel недоступен без VPN, в репозитории есть `amvera.yml`: тот же
 Node-сервер можно задеплоить на Amvera, и он также отдаст API и `dist/`.
 
