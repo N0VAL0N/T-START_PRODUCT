@@ -119,7 +119,7 @@ export function createDbLimiter({ windowMs, max, failClosed = false }) {
   };
 }
 
-/** IP клиента с учётом прокси (Vercel/Amvera ставят x-forwarded-for). */
+/** IP клиента с учётом прокси (Vercel и другие прокси ставят x-forwarded-for). */
 export function clientIp(req) {
   // x-real-ip выставляет доверенный прокси. Если его нет — берём ПОСЛЕДНИЙ
   // элемент X-Forwarded-For (его добавил ближайший прокси), а не первый:

@@ -14,7 +14,8 @@
 - Ключи API (DeepSeek, T-Invest) **только на сервере**; фронт токенов не видит.
 
 Текущее описание продукта и статус — [`docs/product-status.md`](docs/product-status.md),
-план работ — [`docs/plan-next.md`](docs/plan-next.md).
+план работ — [`docs/plan-next.md`](docs/plan-next.md), полный запуск на разных
+устройствах и хостинге — [`docs/launch.md`](docs/launch.md).
 
 ## Что нового (3 декабря 2026)
 
@@ -151,8 +152,8 @@
 - **Отдельной страницы реального счёта больше нет.** `/real-account` оставлен
   как alias: он включает реальный режим и открывает общий `/portfolio`.
   Переключение — в настройках; в навигации отдельного пункта нет.
-- **Проверки.** `npm test` — 90 pass / 3 skip (93 всего), с `RUN_DB_TESTS=1` —
-  93/93; `npm run lint` и `npm run build` — чисто. Актуальный статус продукта —
+- **Проверки.** `npm test` — 125 pass / 3 skip (128 всего), с `RUN_DB_TESTS=1` —
+  128/128; `npm run lint` и `npm run build` — чисто. Актуальный статус продукта —
   [`docs/product-status.md`](docs/product-status.md).
 
 ---
@@ -246,7 +247,7 @@
 | `SandboxTournament.jsx` | Серверный лидерборд по логинам зарегистрированных пользователей и виртуальным портфелям (`/api/tournament`), добавление/удаление друзей, локальный fallback без БД. |
 | `RealTournament.jsx` | Read-only экран для реального режима: дневная доходность собственного портфеля и объяснение, почему рейтинг друзей остаётся в песочнице. |
 | `Wardrobe.jsx` | Гардероб нарядов маскота: превью, разблокировка, надевание. |
-| `Onboarding.jsx` | Первый запуск: имя + цель. |
+| `Onboarding.jsx` | Первый запуск: 7 экранов (знакомство, обучение, путешествие, анализ, соревнование, цель, старт). Цель можно пропустить. |
 | `Auth.jsx` | Вход/регистрация (httpOnly-cookie). После успеха вызывает `onAuthed` → `App` заново тянет `/api/me`, чтобы прогресс пришёл из БД. |
 
 ### hooks/ — бизнес-логика (вынесена из компонентов)
@@ -305,11 +306,34 @@
 ---
 
 ## Запуск
+
+Полная инструкция — [`docs/launch.md`](docs/launch.md): Windows, macOS, Linux,
+доступ с телефона/планшета по локальной сети, переносимый zip, хостинг и первый
+запуск интерфейса.
+
+Коротко для разработки (одна команда поднимает API и Vite):
+
 ```bash
-npm install
-npm run dev             # фронт (Vite)
-node server/index.mjs   # бэкенд (порт из .env, по умолчанию 8787)
+npm ci
+npm run dev             # API :8787 + UI :5173, открыть http://localhost:5173
 ```
+
+Проверка production-сборки на одном порту:
+
+```bash
+npm run build
+npm start               # http://localhost:8787 — API и dist/ на одном origin
+```
+
+`npm run dev` уже запускает `server/index.mjs`; не запускайте второй экземпляр
+отдельно, иначе порт 8787 будет занят. Для production отдельный Vite не нужен:
+`server/index.mjs` сам отдаёт `dist/` и API, включая SPA-fallback для `/market`,
+`/portfolio` и других клиентских маршрутов.
+
+Перед запуском при необходимости создайте `.env` в корне проекта и заполните
+значения (файл уже в `.gitignore`). Без `.env` интерфейс и локальный профиль
+работают, но аккаунты, турнир, реальный счёт, ИИ и рыночные данные могут быть
+недоступны.
 
 Переменные окружения (сервер): `DEEPSEEK_API_KEY`, `TINVEST_TOKEN`,
 `SANDBOX_DEPOSIT_DAILY_LIMIT`, `PORT` и др. — см. `server/config.mjs`.
@@ -339,7 +363,7 @@ node server/index.mjs   # бэкенд (порт из .env, по умолчан�
 Если стенд нужно поднять локально из репозитория:
 
 ```powershell
-Copy-Item .env.example .env   # заполнить реальными значениями
+New-Item .env                 # заполнить реальными значениями
 npm ci
 npm run build
 npm start                     # http://localhost:8787 — API и dist/ на одном порту
@@ -374,12 +398,12 @@ npm run release:portable:env
 Вариант с `.env` содержит секреты — его нельзя коммитить или передавать
 третьим лицам. Без `.env` приложение поднимается в fallback-режиме.
 
-Если Vercel недоступен без VPN, в репозитории есть `amvera.yml`: тот же
-Node-сервер можно задеплоить на Amvera, и он также отдаст API и `dist/`.
+Если Vercel недоступен без VPN, тот же Node-сервер можно задеплоить на VPS:
+он также отдаст API и `dist/`.
 
 ## Тесты
 ```bash
-npm test        # node --test: 90 pass / 3 skip (93 всего)
+npm test        # node --test: 125 pass / 3 skip (128 всего)
 npm run lint    # eslint, 0 ошибок
 npm run build   # прод-сборка фронта
 ```

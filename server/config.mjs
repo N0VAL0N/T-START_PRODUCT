@@ -76,7 +76,9 @@ export function createConfig(root) {
   const ENV = loadEnv(root);
   const access = resolveMarketAccess(ENV);
   return {
-    PORT: Number(process.env.PORT || process.env.TSTART_PORT || 8787),
+    // Приоритет: переменные процесса (PaaS/хостинг) → .env → 8787.
+    // ENV нужен, чтобы PORT/TSTART_PORT из .env тоже работали локально.
+    PORT: Number(process.env.PORT || process.env.TSTART_PORT || ENV.PORT || ENV.TSTART_PORT || 8787),
     AI_URL: ENV.DEEPSEEK_API_URL || 'https://api.deepseek.com',
     AI_KEY: ENV.DEEPSEEK_API_KEY,
     MODEL: ENV.DEEPSEEK_MODEL || 'deepseek-chat',

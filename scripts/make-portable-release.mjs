@@ -36,9 +36,7 @@ const SOURCE_ITEMS = [
   'package-lock.json',
   'vite.config.js',
   'eslint.config.js',
-  'amvera.yml',
   'vercel.json',
-  '.env.example',
   '.gitignore',
   'README.md',
 ];
@@ -49,7 +47,6 @@ const REQUIRED_IN_ARCHIVE = [
   'node_modules/pg/package.json',
   'package.json',
   'package-lock.json',
-  '.env.example',
   'START-HERE.md',
   'BUILD-INFO.txt',
   'start.cmd',
@@ -81,7 +78,7 @@ if not exist "node_modules\\pg\\package.json" (
 
 if not exist ".env" (
   echo [T-Start] WARNING: .env not found.
-  echo [T-Start] The app will start in fallback mode. Copy .env.example to .env
+  echo [T-Start] The app will start in fallback mode. Create .env in this folder
   echo [T-Start] and fill it in for accounts, market data and the real account.
 )
 
@@ -110,7 +107,7 @@ fi
 
 if [ ! -f .env ]; then
   echo "[T-Start] WARNING: .env not found. Starting in fallback mode."
-  echo "[T-Start] Copy .env.example to .env and fill it in for full functionality."
+  echo "[T-Start] Create .env in this folder and fill it in for full functionality."
 fi
 
 echo "[T-Start] Starting on http://localhost:8787 (Ctrl+C to stop)"
@@ -119,11 +116,11 @@ exec node server/index.mjs
 
 const envLaunchStep = includeEnv
   ? '`.env` уже лежит в корне архива. Архив содержит секреты: не передавайте его третьим лицам.'
-  : 'По желанию скопируйте `.env.example` в `.env` и заполните значения. Без `.env` приложение запустится в fallback-режиме: базовый UI и песочница без серверных аккаунтов, турнира и реального счёта.';
+  : 'По желанию создайте `.env` в корне архива и заполните значения. Без `.env` приложение запустится в fallback-режиме: базовый UI и песочница без серверных аккаунтов, турнира и реального счёта.';
 
 const envDeployNote = includeEnv
   ? '`.env` уже лежит в корне архива — при загрузке одним файлом ничего докладывать не нужно. После распаковки проверьте, что площадка не перезаписывает `.env` своими переменными.'
-  : 'Переменные окружения берите из `.env.example`: минимум `DATABASE_URL` и `JWT_SECRET` для аккаунтов, `MCP_*` — для реального счёта. `.env` намеренно не включён в архив.';
+  : 'Создайте `.env` в корне архива: минимум `DATABASE_URL` и `JWT_SECRET` для аккаунтов, `MCP_*` — для реального счёта. `.env` намеренно не включён в архив.';
 
 const envSecurity = includeEnv
   ? [
@@ -143,6 +140,8 @@ const startHere = `# T-Start — переносимый релиз
 - \`.env\`: ${includeEnv ? 'включён в архив' : 'не включён, приложение стартует в fallback-режиме'}
 - Внутри: готовый \`dist/\`, Node-сервер с API, production-\`node_modules/\`,
   публичные CA-сертификаты и полные исходники.
+- Подробно: \`docs/launch.md\` — Windows, macOS, Linux, телефон в той же сети,
+  переносимый архив, хостинг и первый запуск интерфейса.
 
 ${includeEnv ? '> ВНИМАНИЕ: этот архив содержит `.env` с секретами. Не выкладывайте его в открытый доступ и не передавайте третьим лицам.\n' : ''}
 ## Быстрый запуск на Windows
@@ -154,6 +153,13 @@ ${includeEnv ? '> ВНИМАНИЕ: этот архив содержит `.env` 
 
 Если порт 8787 занят — задайте другой \`PORT\` в \`.env\` и откройте
 \`http://localhost:<PORT>\`.
+
+## С телефона или планшета
+
+Оставьте сервер запущенным, узнайте IPv4 компьютера (\`ipconfig\` в Windows,
+\`ifconfig\`/\`ipconfig getifaddr en0\` в macOS, \`hostname -I\` в Linux) и откройте
+\`http://<IP-компьютера>:8787\` в той же Wi-Fi сети. Разрешите порт 8787 в firewall
+компьютера. Подробнее — \`docs/launch.md\`.
 
 ## Linux / macOS
 
@@ -169,7 +175,7 @@ npm ci --omit=dev
 node server/index.mjs
 \`\`\`
 
-## Деплой на Node-хостинг (Amvera, VPS, Docker)
+## Деплой на Node-хостинг (VPS, Docker)
 
 Нужен Node.js 20+. Команда запуска — \`node server/index.mjs\`, порт — \`8787\`
 или значение \`PORT\`. Сервер сам раздаёт \`dist/\` и API на одном origin.
@@ -202,17 +208,26 @@ function assertArchiveContents() {
 function makeZip() {
   if (process.platform === 'win32') {
     const quote = (value) => `'${value.replace(/'/g, "''")}'`;
-    // ZipFile.CreateFromDirectory(..., false) кладёт файлы в корень архива,
-    // без лишней папки: площадка после распаковки сразу видит package.json.
-    execFileSync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      [
-        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-        `[System.IO.Compression.ZipFile]::CreateFromDirectory(${quote(stage)}, ${quote(zipPath)}, [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
-      ].join('; '),
-    ], { stdio: 'inherit' });
+    // Windows PowerShell 5.1 (.NET Framework) пишет в zip обратные слэши,
+    // которые macOS/Linux unzip не считает разделителями. Поэтому создаём
+    // записи вручную и всегда используем «/» — zip получается переносимым.
+    const script = [
+      'Add-Type -AssemblyName System.IO.Compression',
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$root = ${quote(stage)}`,
+      `$zipPath = ${quote(zipPath)}`,
+      'if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }',
+      '$zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)',
+      'try {',
+      '  Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {',
+      '    $rel = $_.FullName.Substring($root.Length + 1).Replace([char]92, [char]47)',
+      '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+      '  }',
+      '} finally {',
+      '  $zip.Dispose()',
+      '}',
+    ].join('\n');
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'inherit' });
     return;
   }
   // На Unix тоже архивируем содержимое, а не папку целиком.
