@@ -15,7 +15,9 @@
 
 Текущее описание продукта и статус — [`docs/product-status.md`](docs/product-status.md),
 план работ — [`docs/plan-next.md`](docs/plan-next.md), полный запуск на разных
-устройствах и хостинге — [`docs/launch.md`](docs/launch.md).
+устройствах и хостинге — [`docs/launch.md`](docs/launch.md), архитектурные схемы
+(клиент, сервер, БД, T-Invest, сделки и реальный контур) —
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Что нового (3 декабря 2026)
 
