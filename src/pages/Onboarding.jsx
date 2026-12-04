@@ -215,6 +215,9 @@ export default function Onboarding() {
   };
 
   const handleSkip = () => {
+    // «Позже»/«Пропустить» действительно отменяет цель: иначе ранее введённая
+    // цель могла бы примениться после возврата на шаг 6.
+    setOnboardingGoal(null);
     finish();
   };
 

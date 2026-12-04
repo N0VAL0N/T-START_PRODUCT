@@ -16,6 +16,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { get, set, del } from 'idb-keyval';
 import { initialOutfits, computeUnlocked } from '../data/outfits';
 import { moscowDayKey } from '../utils/day';
+import { mergeOnboardingGoal, normalizeOnboardingGoal } from '../utils/goal';
 
 const ANALYTICS_LIMIT = 50;
 const STORAGE_KEY = 't-start-data';
@@ -126,10 +127,18 @@ export const useUserStore = create(
       // затем переносим в userData.goal / userData.goalSum.
       onboardingGoal: null,
       setOnboardingGoal: (goal) => set((s) => {
-        const next = goal || null;
+        const next = normalizeOnboardingGoal(goal);
+        if (!next) return { onboardingGoal: null };
         // Если профиль уже есть — обновляем цель сразу.
-        if (s.userData && next) {
-          return { onboardingGoal: next, userData: { ...s.userData, goal: next.name || s.userData.goal, goalSum: next.sum || s.userData.goalSum } };
+        if (s.userData) {
+          return {
+            onboardingGoal: next,
+            userData: {
+              ...s.userData,
+              goal: next.name || s.userData.goal,
+              goalSum: next.sum || s.userData.goalSum,
+            },
+          };
         }
         return { onboardingGoal: next };
       }),
@@ -168,10 +177,12 @@ export const useUserStore = create(
       // ---------- онбординг ----------
       completeOnboarding: (name, goal) =>
         set((s) => {
-          const og = s.onboardingGoal || null;
+          const og = normalizeOnboardingGoal(s.onboardingGoal);
           const finalGoal = og?.name || goal || 'Накопить на мечту';
           const finalGoalSum = Number(og?.sum) || 0;
           return {
+            // Цель уже перенесена в профиль — больше не применяем её к другим аккаунтам.
+            onboardingGoal: null,
             userData: {
               name,
               bio: '',
@@ -464,7 +475,13 @@ export const useUserStore = create(
         }),
 
       // Полная замена (используется Tournament/Story, где передаётся весь объект).
-      setUserData: (userData) => set({ userData: normalizeUserData(userData) }),
+      // Если это первый серверный снимок после онбординга, в нём ещё нет цели:
+      // переносим её из onboardingGoal, иначе введённые название и сумма терялись
+      // при регистрации/входе. Когда сервер уже знает цель, его значение важнее.
+      setUserData: (userData) => set((s) => ({
+        userData: normalizeUserData(mergeOnboardingGoal(userData, s.onboardingGoal)),
+        onboardingGoal: null,
+      })),
 
       // ---------- сброс ----------
       resetAccount: () => set({
@@ -486,6 +503,8 @@ export const useUserStore = create(
         userData: state.userData,
         isDark: state.isDark,
         onboardingDone: state.onboardingDone,
+        // Цель, введённая на шаге 6, должна пережить экран входа и перезагрузку.
+        onboardingGoal: state.onboardingGoal,
         serverUser: state.serverUser,
         accountMode: state.accountMode,
         quotes: state.quotes,
@@ -499,6 +518,7 @@ export const useUserStore = create(
             ...current,
             isDark: typeof p.isDark === 'boolean' ? p.isDark : current.isDark,
             onboardingDone: typeof p.onboardingDone === 'boolean' ? p.onboardingDone : false,
+            onboardingGoal: normalizeOnboardingGoal(p.onboardingGoal),
             serverUser: p.serverUser || null,
             accountMode: p.accountMode === 'real' ? 'real' : 'sandbox',
             userData: normalizeUserData(p.userData),
