@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronLeft, ChevronRight, LogOut, Activity, CreditCard, KeyRound,
-  Loader2, ShieldCheck, Lock,
+  Loader2, ShieldCheck, Lock, Sun, Moon,
 } from 'lucide-react';
 import SettingsModal from '../components/SettingsModal';
 import PortfolioModeSwitch from '../components/PortfolioModeSwitch';
@@ -27,6 +27,8 @@ export default function SettingsPage({ userData }) {
   const resetStoreAccount = useUserStore((s) => s.resetAccount);
   const accountMode = useUserStore((s) => s.accountMode);
   const setAccountMode = useUserStore((s) => s.setAccountMode);
+  const isDark = useUserStore((s) => s.isDark);
+  const toggleTheme = useUserStore((s) => s.toggleTheme);
 
   const openMcp = async () => {
     setPendingReal(false);
@@ -160,6 +162,32 @@ export default function SettingsPage({ userData }) {
               </div>
             </div>
             <KeyRound size={18} className="text-gray-400 shrink-0" />
+          </button>
+        </div>
+
+        <div>
+          <p className="text-xs font-bold text-gray-500 mb-2 px-2">ВНЕШНИЙ ВИД</p>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-pressed={isDark}
+            className="w-full text-left p-4 rounded-2xl flex justify-between items-center gap-4 bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 hover:border-yellow-400 transition-colors"
+          >
+            <div className="flex items-center gap-3 text-gray-900 dark:text-white">
+              {isDark ? <Moon size={20} className="text-gray-400 shrink-0" /> : <Sun size={20} className="text-gray-400 shrink-0" />}
+              <div>
+                <p className="font-medium text-sm">Сменить тему</p>
+                <p className="text-xs text-gray-500">
+                  Сейчас {isDark ? 'тёмная' : 'светлая'} тема. Нажми, чтобы переключить.
+                </p>
+              </div>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${isDark ? 'bg-yellow-400' : 'bg-gray-200 dark:bg-gray-700'}`}
+            >
+              <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${isDark ? 'translate-x-6' : 'translate-x-1'}`} />
+            </span>
           </button>
         </div>
 
