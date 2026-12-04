@@ -1,11 +1,13 @@
 // ===== Переносимый релиз: исходники + готовый dist + production node_modules =====
 //
-// Запуск: npm run release:portable
+// Запуск:
+//   npm run release:portable          — архив без .env (для передачи без секретов)
+//   npm run release:portable:env      — один архив с .env для загрузки на площадку
 //
 // Зачем: если Vercel/внешний стенд недоступен (VPN и т.п.), архив можно
 // распаковать на машине с Node.js и запустить `start.cmd` / `start.sh` —
-// сервер сам отдаст API и уже собранный фронт. .env в архив НЕ попадает:
-// секреты передаются отдельно, а без .env приложение поднимается в fallback.
+// сервер сам отдаст API и уже собранный фронт. С `--with-env` в архив
+// попадает текущий .env; такой файл нельзя передавать третьим лицам.
 
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const releaseRoot = join(root, 'release');
 const date = new Date().toISOString().slice(0, 10);
-const releaseName = `t-start-product-${date}-portable`;
+const includeEnv = process.argv.includes('--with-env');
+const releaseName = `t-start-product-${date}-portable${includeEnv ? '-with-env' : ''}`;
 const stage = join(releaseRoot, releaseName);
 const zipPath = join(releaseRoot, `${releaseName}.zip`);
 
@@ -48,6 +51,7 @@ const REQUIRED_IN_ARCHIVE = [
   'package-lock.json',
   '.env.example',
   'START-HERE.md',
+  'BUILD-INFO.txt',
   'start.cmd',
   'start.sh',
 ];
@@ -113,20 +117,38 @@ echo "[T-Start] Starting on http://localhost:8787 (Ctrl+C to stop)"
 exec node server/index.mjs
 `;
 
+const envLaunchStep = includeEnv
+  ? '`.env` уже лежит в корне архива. Архив содержит секреты: не передавайте его третьим лицам.'
+  : 'По желанию скопируйте `.env.example` в `.env` и заполните значения. Без `.env` приложение запустится в fallback-режиме: базовый UI и песочница без серверных аккаунтов, турнира и реального счёта.';
+
+const envDeployNote = includeEnv
+  ? '`.env` уже лежит в корне архива — при загрузке одним файлом ничего докладывать не нужно. После распаковки проверьте, что площадка не перезаписывает `.env` своими переменными.'
+  : 'Переменные окружения берите из `.env.example`: минимум `DATABASE_URL` и `JWT_SECRET` для аккаунтов, `MCP_*` — для реального счёта. `.env` намеренно не включён в архив.';
+
+const envSecurity = includeEnv
+  ? [
+      '- В архив включён `.env` с реальными секретами. Храните zip приватно, не коммитьте и не отправляйте в общие чаты.',
+      '- После загрузки на площадку секреты уже находятся на сервере; доступ к панели хостинга должен быть ограничен.',
+    ].join('\n')
+  : [
+      '- `.env`, `.env.local` и другие локальные секреты в архив не попадают.',
+      '- Не передавайте архив вместе с `.env`: секреты отправляйте отдельным каналом.',
+    ].join('\n');
+
 const startHere = `# T-Start — переносимый релиз
 
 - Дата сборки: ${date}
 - Коммит: \`${commit}\`
 - Node.js: 20+ (проверено на Node 24)
+- \`.env\`: ${includeEnv ? 'включён в архив' : 'не включён, приложение стартует в fallback-режиме'}
 - Внутри: готовый \`dist/\`, Node-сервер с API, production-\`node_modules/\`,
   публичные CA-сертификаты и полные исходники.
 
+${includeEnv ? '> ВНИМАНИЕ: этот архив содержит `.env` с секретами. Не выкладывайте его в открытый доступ и не передавайте третьим лицам.\n' : ''}
 ## Быстрый запуск на Windows
 
 1. Распакуйте архив в папку без сложных символов.
-2. По желанию скопируйте \`.env.example\` в \`.env\` и заполните значения.
-   Без \`.env\` приложение запустится в fallback-режиме: базовый UI и
-   песочница без серверных аккаунтов, турнира и реального счёта.
+2. ${envLaunchStep}
 3. Запустите \`start.cmd\` (двойной клик).
 4. Откройте <http://localhost:8787>.
 
@@ -154,9 +176,7 @@ node server/index.mjs
 Production-\`node_modules/\` уже внутри; при желании можно удалить его и выполнить
 \`npm ci --omit=dev\`.
 
-Переменные окружения берите из \`.env.example\`: минимум \`DATABASE_URL\` и
-\`JWT_SECRET\` для аккаунтов, \`MCP_*\` — для реального счёта. \`.env\` намеренно
-не включён в архив.
+${envDeployNote}
 
 ## Только статика
 
@@ -166,30 +186,37 @@ Production-\`node_modules/\` уже внутри; при желании можн
 
 ## Безопасность
 
-- \`.env\`, \`.env.local\` и другие локальные секреты в архив не попадают.
+${envSecurity}
 - \`certs/*.pem\` — публичные корневые сертификаты Russian Trusted, не секреты.
-- Не передавайте архив вместе с \`.env\`: секреты отправляйте отдельным каналом.
 `;
 
 
 function assertArchiveContents() {
   const missing = REQUIRED_IN_ARCHIVE.filter((rel) => !existsSync(join(stage, rel)));
   if (missing.length) throw new Error(`В архиве нет обязательных файлов: ${missing.join(', ')}`);
-  if (existsSync(join(stage, '.env'))) throw new Error('В архив попал .env — сборка остановлена');
+  const hasEnv = existsSync(join(stage, '.env'));
+  if (includeEnv && !hasEnv) throw new Error('Указан --with-env, но .env не попал в архив');
+  if (!includeEnv && hasEnv) throw new Error('В архив попал .env — сборка остановлена');
 }
 
 function makeZip() {
   if (process.platform === 'win32') {
     const quote = (value) => `'${value.replace(/'/g, "''")}'`;
+    // ZipFile.CreateFromDirectory(..., false) кладёт файлы в корень архива,
+    // без лишней папки: площадка после распаковки сразу видит package.json.
     execFileSync('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Compress-Archive -Path ${quote(stage)} -DestinationPath ${quote(zipPath)} -CompressionLevel Optimal -Force`,
+      [
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        `[System.IO.Compression.ZipFile]::CreateFromDirectory(${quote(stage)}, ${quote(zipPath)}, [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
+      ].join('; '),
     ], { stdio: 'inherit' });
     return;
   }
-  execFileSync('zip', ['-r', zipPath, releaseName], { cwd: releaseRoot, stdio: 'inherit' });
+  // На Unix тоже архивируем содержимое, а не папку целиком.
+  execFileSync('zip', ['-r', zipPath, '.'], { cwd: stage, stdio: 'inherit' });
 }
 
 rmSync(stage, { recursive: true, force: true });
@@ -207,6 +234,24 @@ for (const item of SOURCE_ITEMS) {
 }
 cpSync(join(root, 'dist'), join(stage, 'dist'), { recursive: true });
 
+// 2a. .env — только по явному флагу --with-env.
+if (includeEnv) {
+  const envSource = join(root, '.env');
+  if (!existsSync(envSource)) throw new Error('Указан --with-env, но .env в проекте не найден');
+  cpSync(envSource, join(stage, '.env'));
+}
+
+// 2b. Информация о сборке. Хэш самого zip внутрь положить нельзя,
+// поэтому внешний .sha256 не создаём: для загрузки достаточно одного файла.
+writeFileSync(join(stage, 'BUILD-INFO.txt'), [
+  'T-Start portable release',
+  `Build date: ${date}`,
+  `Commit: ${commit}`,
+  `Node.js: 20+`,
+  `.env included: ${includeEnv ? 'yes' : 'no'}`,
+  '',
+].join('\n'), 'utf8');
+
 // 3. Только runtime-зависимости: серверу нужен pg, остальное уже в dist.
 run('npm ci --omit=dev --no-audit --no-fund --ignore-scripts', { cwd: stage });
 
@@ -220,11 +265,12 @@ makeZip();
 
 const zipBytes = readFileSync(zipPath);
 const sha256 = createHash('sha256').update(zipBytes).digest('hex');
-writeFileSync(`${zipPath}.sha256`, `${sha256}  ${releaseName}.zip\n`, 'utf8');
 
 console.log(`\nГотово: ${zipPath}`);
 console.log(`Размер: ${(zipBytes.length / 1024 / 1024).toFixed(1)} MiB`);
 console.log(`SHA-256: ${sha256}`);
-console.log('Staging удалён, .env в архив не попал.');
+console.log(includeEnv
+  ? 'В архив включён .env. Не передавайте zip третьим лицам.'
+  : 'Staging удалён, .env в архив не попал.');
 rmSync(stage, { recursive: true, force: true });
 

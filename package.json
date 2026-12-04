@@ -8,6 +8,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "release:portable": "node scripts/make-portable-release.mjs",
+    "release:portable:env": "node scripts/make-portable-release.mjs --with-env",
     "lint": "eslint .",
     "test": "node --test server/tests/*.test.mjs",
     "server": "node server/index.mjs",

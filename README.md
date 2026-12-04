@@ -356,15 +356,23 @@ fallback-режиме.
 на любой машине с Node.js 20+ без установки зависимостей и без VPN:
 
 ```bash
+# безопасный архив без секретов
 npm run release:portable
+
+# один архив с текущим .env — для загрузки на площадку одним файлом
+npm run release:portable:env
 ```
 
 Скрипт `scripts/make-portable-release.mjs` собирает свежий `dist/`, кладёт в
-архив `server/`, публичные `certs/`, production-`node_modules/` и скрипты
-`start.cmd` / `start.sh`. Архив появляется в
-`release/t-start-product-<дата>-portable.zip`, рядом лежит SHA-256. `.env` в
-архив не попадает: его нужно передать отдельно. Без `.env` приложение
-поднимается в fallback-режиме.
+архив `server/`, публичные `certs/`, production-`node_modules/`, скрипты
+`start.cmd` / `start.sh` и `START-HERE.md`. Файлы лежат в корне zip, без
+вложенной папки: после распаковки `package.json` сразу оказывается на месте.
+
+Архив появляется в `release/t-start-product-<дата>-portable.zip` (с `.env` —
+`...-portable-with-env.zip`). Внешний `.sha256` не создаётся: для загрузки
+достаточно одного файла, а информация о сборке лежит внутри в `BUILD-INFO.txt`.
+Вариант с `.env` содержит секреты — его нельзя коммитить или передавать
+третьим лицам. Без `.env` приложение поднимается в fallback-режиме.
 
 Если Vercel недоступен без VPN, в репозитории есть `amvera.yml`: тот же
 Node-сервер можно задеплоить на Amvera, и он также отдаст API и `dist/`.
